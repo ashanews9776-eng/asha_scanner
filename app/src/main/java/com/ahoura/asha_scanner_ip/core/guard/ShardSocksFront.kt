@@ -911,16 +911,17 @@ object ShardSocksFront {
                         return@Thread
                     }
                     val now = System.currentTimeMillis()
+                    val activeUpstreams = dnsUpstreams.ifEmpty { DNS_UPSTREAMS }
                     dnsPending.entries.forEach { entry ->
                         val pending = entry.value
                         val age = now - pending.sentAt
                         when {
                             age > DNS_PENDING_TTL_MS -> dnsPending.remove(entry.key)
-                            age > DNS_RETRY_MS && pending.tried < DNS_UPSTREAMS.size -> {
+                            age > DNS_RETRY_MS && pending.tried < activeUpstreams.size -> {
                                 // Relative to where this query started, so a learned
-                                // preference of 8.8.8.8 retries on 1.1.1.1 and not
+                                // preference retries on the next resolver and not
                                 // on itself.
-                                val next = (pending.order + pending.tried) % DNS_UPSTREAMS.size
+                                val next = (pending.order + pending.tried) % activeUpstreams.size
                                 pending.tried += 1
                                 pending.sentAt = now
                                 sendDnsQuery(pending, next)
@@ -1059,14 +1060,15 @@ object ShardSocksFront {
         // Paying that once here, while the connect animation is still on screen,
         // is the difference between a first page that opens and one that hangs.
         Thread({
-            DNS_UPSTREAMS.indices.forEach { index ->
+            val activeUpstreams = dnsUpstreams.ifEmpty { DNS_UPSTREAMS }
+            activeUpstreams.indices.forEach { index ->
                 runCatching { dnsChannel(index) }
             }
             // A real query down each channel, not just the associate. This both
             // pays the lazy-outbound cost up front and lets the reply set
             // [dnsPreferred] — so the user's first lookup already goes to the
             // resolver this node can reach.
-            DNS_UPSTREAMS.indices.forEach { index ->
+            activeUpstreams.indices.forEach { index ->
                 runCatching { probeDnsChannel(index) }
             }
         }, "shard-front-dns-warm").apply { isDaemon = true }.start()

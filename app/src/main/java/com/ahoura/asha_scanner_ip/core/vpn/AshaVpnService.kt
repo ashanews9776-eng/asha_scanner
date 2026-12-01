@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.VpnService
 import android.os.ParcelFileDescriptor
+import com.ahoura.asha_scanner_ip.core.model.AntiDpiConfig
 import com.ahoura.asha_scanner_ip.core.model.Protocol
 import com.ahoura.asha_scanner_ip.core.model.ProxyConfig
 import com.ahoura.asha_scanner_ip.core.parser.ProxyParser
@@ -15,12 +16,16 @@ import com.ahoura.asha_scanner_ip.core.guard.AshaCarrier
 import com.ahoura.asha_scanner_ip.core.guard.CoreConfig
 import com.ahoura.asha_scanner_ip.core.guard.GuardVpnService
 import com.ahoura.asha_scanner_ip.core.guard.MtuConfig
+import com.ahoura.asha_scanner_ip.core.guard.ShardSocksFront
 import com.ahoura.asha_scanner_ip.core.guard.SplitTunnelSettings
 import com.ahoura.asha_scanner_ip.core.guard.TorManager
 import com.ahoura.asha_scanner_ip.core.guard.Tun2SocksManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
@@ -46,10 +51,12 @@ class AshaVpnService : GuardVpnService() {
 
     private var customVpnInterface: ParcelFileDescriptor? = null
     private val stormDnsManager by lazy { StormDnsProcessManager(applicationContext) }
-    private val customScope = CoroutineScope(Dispatchers.IO + Job())
+    private val customScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private var customConnectJob: Job? = null
     private var customTimerJob: Job? = null
     private var customPingJob: Job? = null
     private var customConnectedStartMs: Long = 0L
+    private var lastCustomArgs: Triple<String, String?, String>? = null
 
     @Volatile
     private var isCustomActive = false
@@ -257,7 +264,10 @@ class AshaVpnService : GuardVpnService() {
                             android.system.Os.unsetenv("SSL_CERT_DIR")
                         }
 
-                        CoreConfig.refreshPinnedIpsBlocking(this@AshaVpnService, timeoutMs = 800L)
+                        // Refresh pinned IPs asynchronously on IO instead of blocking the Main Thread.
+                        customScope.launch {
+                            runCatching { CoreConfig.refreshPinnedIpsBlocking(this@AshaVpnService, timeoutMs = 800L) }
+                        }
                         val tunnelIntent = Intent(this, AshaVpnService::class.java).apply {
                             action = ACTION_CONNECT
                             val config = CoreConfig.json(this@AshaVpnService, effectiveProto, cleanIpOverride = chosenEnrollIp)
@@ -280,18 +290,7 @@ class AshaVpnService : GuardVpnService() {
                 }
                 ACTION_STOP -> {
                     stopCustomVpn()
-                    runCatching { android.system.Os.unsetenv("AETHER_ENROLL_ADDRESS") }
-                    runCatching { android.system.Os.unsetenv("AETHER_ECH") }
-                    runCatching { android.system.Os.unsetenv("AETHER_MASQUE_HTTP2") }
-                    runCatching { android.system.Os.unsetenv("AETHER_MASQUE_H2_FRAGMENT") }
-                    runCatching { android.system.Os.unsetenv("AETHER_API_FRAGMENT") }
-                    runCatching { android.system.Os.unsetenv("AETHER_SOCKS_PROXY") }
-                    runCatching { android.system.Os.unsetenv("AETHER_UPSTREAM") }
-                    runCatching { android.system.Os.unsetenv("AETHER_PEER") }
-                    runCatching { android.system.Os.unsetenv("AETHER_MASQUE_H2_PEER") }
-                    runCatching { android.system.Os.unsetenv("AETHER_WG_PEER") }
-                    runCatching { android.system.Os.unsetenv("AETHER_MASQUE_MTU") }
-                    runCatching { android.system.Os.unsetenv("AETHER_WG_MTU") }
+                    clearAetherEnv()
                     val stopTunnelIntent = Intent(this, AshaVpnService::class.java).apply {
                         action = ACTION_DISCONNECT
                     }
@@ -304,6 +303,25 @@ class AshaVpnService : GuardVpnService() {
                 }
                 ACTION_DISCONNECT -> {
                     stopCustomVpn()
+                    clearAetherEnv()
+                    return super.onStartCommand(intent, flags, startId)
+                }
+                ACTION_PAUSE -> {
+                    if (isCustomActive || customConnectJob?.isActive == true) {
+                        stopCustomVpn()
+                        return START_NOT_STICKY
+                    }
+                    return super.onStartCommand(intent, flags, startId)
+                }
+                ACTION_RECONNECT -> {
+                    val savedCustom = lastCustomArgs
+                    if (isCustomActive || customConnectJob?.isActive == true) {
+                        stopCustomVpn()
+                        if (savedCustom != null) {
+                            startCustomVpn(savedCustom.first, savedCustom.second, savedCustom.third)
+                            return START_NOT_STICKY
+                        }
+                    }
                     return super.onStartCommand(intent, flags, startId)
                 }
                 else -> {
@@ -352,15 +370,18 @@ class AshaVpnService : GuardVpnService() {
             )
         }
 
-        customScope.launch {
+        lastCustomArgs = Triple(rawConfig, cleanIp, profileName)
+        customConnectJob?.cancel()
+        customConnectJob = customScope.launch {
             try {
+                val store = SettingsStore(applicationContext)
                 // If StormDNS or CottenDNS, start the native DNS tunnel client
                 if (proxy.protocol == Protocol.STORMDNS) {
                     val isCotten = proxy.isCottenDns()
                     val engine = proxy.dnsEngine()
                     val engineName = if (isCotten) "CottenDNS" else "StormDNS"
 
-                    val customText = runCatching { SettingsStore(applicationContext).customDnsResolvers.first() }.getOrDefault("")
+                    val customText = runCatching { store.customDnsResolvers.first() }.getOrDefault("")
                     val defaultLines = runCatching {
                         applicationContext.assets.open("default_resolvers.txt").bufferedReader().useLines { it.toList() }
                     }.getOrDefault(emptyList())
@@ -373,7 +394,7 @@ class AshaVpnService : GuardVpnService() {
                     // The auto-tuned MTU profile — falls back to the balanced
                     // default when the stored id no longer matches a preset.
                     val tunePreset = runCatching {
-                        SettingsStore(applicationContext).stormPresetId.first()
+                        store.stormPresetId.first()
                     }.getOrDefault("iran-average")
                         .let { com.ahoura.asha_scanner_ip.core.storm.StormAutoTunePresets.byId(it) }
 
@@ -392,15 +413,26 @@ class AshaVpnService : GuardVpnService() {
                     }
                 }
 
-                val bypassIran = runCatching {
-                    SettingsStore(applicationContext).vpnBypassIr.first()
-                }.getOrDefault(true)
+                val bypassIran = runCatching { store.vpnBypassIr.first() }.getOrDefault(true)
                 val dnsIp = runCatching {
-                    SettingsStore(applicationContext).vpnDnsIp.first().trim()
+                    store.vpnDnsIp.first().trim()
                 }.getOrDefault("1.1.1.1").let { raw ->
                     if (raw.matches(Regex("[0-9.]+")) || raw.matches(Regex("[0-9a-fA-F:]+"))) raw else "1.1.1.1"
                 }
+                val antiDpi = runCatching {
+                    val enabled = store.antiDpiEnabled.first()
+                    if (enabled) {
+                        AntiDpiConfig(
+                            enabled = true,
+                            finalmask = store.antiDpiFinalmask.first(),
+                            fingerprint = store.antiDpiFingerprint.first(),
+                            alpn = store.antiDpiAlpn.first(),
+                            cipherSuites = store.antiDpiCipherSuites.first(),
+                        )
+                    } else null
+                }.getOrNull()
 
+                val dnsList = listOf(dnsIp, "8.8.8.8").distinct()
                 val socksPort = XrayProcessManager.DEFAULT_SOCKS_PORT
                 val httpPort = XrayProcessManager.DEFAULT_HTTP_PORT
                 val configJson = XrayConfigBuilder.buildClientVpnJson(
@@ -409,14 +441,21 @@ class AshaVpnService : GuardVpnService() {
                     socksPort = socksPort,
                     httpPort = httpPort,
                     bypassIran = bypassIran,
-                    dnsServers = listOf(dnsIp, "8.8.8.8"),
+                    dnsServers = dnsList,
                     includeTun = false,
+                    antiDpi = antiDpi,
                 )
 
                 val started = XrayProcessManager.start(applicationContext, configJson, socksPort)
                 if (!started) {
                     throw IllegalStateException("Failed to start Xray core: ${XrayProcessManager.lastError}")
                 }
+
+                // Front Xray's SOCKS5 inbound with ShardSocksFront so badvpn tun2socks
+                // udpgw (127.0.0.1:7300) translates transparent DNS and UDP datagrams
+                // into proper SOCKS5 UDP ASSOCIATE flows instead of dialing loopback.
+                val frontStarted = ShardSocksFront.start(socksPort = socksPort, dnsUpstreams = dnsList)
+                val effectiveSocksPort = if (frontStarted) ShardSocksFront.LISTEN_PORT else socksPort
 
                 // Establish TUN interface
                 val builder = Builder()
@@ -425,8 +464,12 @@ class AshaVpnService : GuardVpnService() {
 
                 val privateAddr = Tun2SocksManager.selectPrivateAddress()
                 builder.addAddress(privateAddr.ipAddress, privateAddr.prefixLength)
-                builder.addDnsServer(dnsIp)
-                builder.addDnsServer("8.8.8.8")
+                if (frontStarted) {
+                    builder.addDnsServer(privateAddr.router)
+                } else {
+                    builder.addDnsServer(dnsIp)
+                    builder.addDnsServer("8.8.8.8")
+                }
                 builder.addRoute("0.0.0.0", 0)
                 builder.setBlocking(false)
                 SplitTunnelSettings(this@AshaVpnService).applyTo(builder, this@AshaVpnService)
@@ -448,7 +491,7 @@ class AshaVpnService : GuardVpnService() {
                 val filteredPfd = com.ahoura.asha_scanner_ip.core.guard.TunPacketFilter.attach(pfd, 1500)
 
                 // Bridge TUN to SOCKS5 via badvpn tun2socks
-                val bridged = Tun2SocksManager.start(filteredPfd, socksPort)
+                val bridged = Tun2SocksManager.start(filteredPfd, effectiveSocksPort)
                 if (!bridged) {
                     throw IllegalStateException("Failed to bridge TUN to SOCKS5 via tun2socks")
                 }
@@ -467,6 +510,8 @@ class AshaVpnService : GuardVpnService() {
                 startCustomTimer()
                 startCustomPing(proxy, cleanIp)
 
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 val err = e.message ?: "Connection failed"
                 sendStatus(STATUS_FAILED, err)
@@ -521,8 +566,10 @@ class AshaVpnService : GuardVpnService() {
     }
 
     private fun stopCustomVpn() {
-        val wasRunningCustom = isCustomActive
+        val wasRunningCustom = isCustomActive || customConnectJob?.isActive == true
         isCustomActive = false
+        customConnectJob?.cancel()
+        customConnectJob = null
         customTimerJob?.cancel()
         customPingJob?.cancel()
         customTimerJob = null
@@ -530,6 +577,7 @@ class AshaVpnService : GuardVpnService() {
 
         com.ahoura.asha_scanner_ip.core.guard.TunPacketFilter.stop()
         Tun2SocksManager.stop()
+        ShardSocksFront.stop()
         XrayProcessManager.stop()
         runCatching { stormDnsManager.stop() }
 
@@ -543,23 +591,59 @@ class AshaVpnService : GuardVpnService() {
         // of a tunnel that never existed, racing the new session's own status.
         if (!wasRunningCustom) return
 
+        var notifyDisconnected = false
         VpnManager.updateStats {
             // Preserve a failure reason: the catch paths set ERROR before calling
             // here, and overwriting it with DISCONNECTED hid why custom connect
             // died. Only a clean teardown reports DISCONNECTED.
             if (it.status != VpnStatus.ERROR) {
-                sendStatus(STATUS_DISCONNECTED)
+                notifyDisconnected = true
                 it.copy(status = VpnStatus.DISCONNECTED, connectedDurationSeconds = 0L)
             } else {
+                notifyDisconnected = false
                 it.copy(connectedDurationSeconds = 0L)
             }
+        }
+        if (notifyDisconnected) {
+            sendStatus(STATUS_DISCONNECTED)
+        }
+    }
+
+    private fun clearAetherEnv() {
+        val keys = listOf(
+            "AETHER_ENROLL_ADDRESS",
+            "AETHER_ECH",
+            "AETHER_MASQUE_HTTP2",
+            "AETHER_MASQUE_H2_FRAGMENT",
+            "AETHER_API_FRAGMENT",
+            "AETHER_SOCKS_PROXY",
+            "AETHER_UPSTREAM",
+            "AETHER_WIW_OUTER_PEER",
+            "AETHER_WIW_INNER_PEER",
+            "AETHER_PEER",
+            "AETHER_MASQUE_H2_PEER",
+            "AETHER_WG_PEER",
+            "AETHER_MASQUE_MTU",
+            "AETHER_WG_MTU",
+            "AETHER_WOM_MTU",
+            "AETHER_MASQUE_STARTUP_SECS",
+            "AETHER_MASQUE_VALIDATE_SECS",
+            "AETHER_WG_VALIDATE_SECS",
+            "AETHER_API_CAMO",
+            "AETHER_MASQUE_H2_LARGE_WINDOWS",
+            "AETHER_MASQUE_H2_SOCKET_TUNING",
+            "AETHER_MASQUE_H2_SPEED_PICK",
+            "AETHER_QUIC_TUNED",
+        )
+        for (k in keys) {
+            runCatching { android.system.Os.unsetenv(k) }
         }
     }
 
     override fun onDestroy() {
         stopCustomVpn()
-        runCatching { android.system.Os.unsetenv("AETHER_ENROLL_ADDRESS") }
-        runCatching { android.system.Os.unsetenv("AETHER_ECH") }
+        customScope.cancel()
+        clearAetherEnv()
         super.onDestroy()
     }
 }

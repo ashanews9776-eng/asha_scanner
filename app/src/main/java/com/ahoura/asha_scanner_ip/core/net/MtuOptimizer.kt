@@ -114,6 +114,10 @@ object AndroidMtuProbe {
     }.getOrDefault(false)
 
     fun ping(host: String, payload: Int, timeoutMs: Int): MtuVerdict {
+        val sanitizedHost = host.trim()
+        if (sanitizedHost.isEmpty() || sanitizedHost.length > 253 || sanitizedHost.startsWith("-")) {
+            return MtuVerdict.Unavailable
+        }
         val seconds = (timeoutMs / 1000).coerceAtLeast(1)
         val process = runCatching {
             ProcessBuilder(
@@ -122,7 +126,8 @@ object AndroidMtuProbe {
                 "-s", payload.toString(),
                 "-c", "1",
                 "-W", seconds.toString(),
-                host,
+                "--",
+                sanitizedHost,
             ).redirectErrorStream(true).start()
         }.getOrNull() ?: return MtuVerdict.Unavailable
 

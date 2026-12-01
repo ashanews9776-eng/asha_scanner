@@ -54,6 +54,12 @@ object StormAutoTunePresets {
     fun byId(id: String): DnsTunePreset? = all.firstOrNull { it.id == id }
 }
 
+internal fun escapeTomlString(raw: String): String =
+    raw.replace("\\", "\\\\")
+        .replace("\"", "\\\"")
+        .replace("\r", "\\r")
+        .replace("\n", "\\n")
+
 /**
  * Renders the client TOML. Pure so the unit suite can lock the exact profile
  * values that reach the native binary.
@@ -66,9 +72,9 @@ internal fun renderStormToml(
     engine: String,
     tune: DnsTunePreset?,
 ): String = buildString {
-    appendLine("DOMAINS = [\"${domain.trim().trimEnd('.')}\"]")
+    appendLine("DOMAINS = [\"${escapeTomlString(domain.trim().trimEnd('.'))}\"]")
     appendLine("DATA_ENCRYPTION_METHOD = $encryptionMethod")
-    appendLine("ENCRYPTION_KEY = \"${encryptionKey.trim()}\"")
+    appendLine("ENCRYPTION_KEY = \"${escapeTomlString(encryptionKey.trim())}\"")
     appendLine("PROTOCOL_TYPE = \"udp\"")
     appendLine("LISTEN_IP = \"127.0.0.1\"")
     appendLine("LISTEN_PORT = $socksPort")
@@ -160,8 +166,11 @@ object StormAutoTune {
         for (a in addresses) {
             val bad = a.isLoopbackAddress || a.isAnyLocalAddress || a.isLinkLocalAddress ||
                 a.isSiteLocalAddress || a.isMulticastAddress ||
-                runCatching { a.address.size == 4 && (a.address[0].toInt() and 0xFF) == 100 }
-                    .getOrDefault(false)   // 100.64/10 CGNAT
+                runCatching {
+                    a.address.size == 4 &&
+                        (a.address[0].toInt() and 0xFF) == 100 &&
+                        (a.address[1].toInt() and 0xFF) in 64..127
+                }.getOrDefault(false)   // 100.64.0.0/10 CGNAT
             require(!bad) { "benchmark host must be public: $cleaned" }
         }
     }
@@ -180,6 +189,7 @@ object StormAutoTune {
                 // 127.0.0.1:port, handing the tunnel the benchmark hostname for
                 // remote resolution — exactly what the tunnel will carry live.
                 val plain = Socket(Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", port)))
+                socket = plain
                 plain.tcpNoDelay = true
                 plain.connect(InetSocketAddress(BENCH_HOST, BENCH_PORT), 8_000)
                 ssl = Tls.handshake(
@@ -238,7 +248,8 @@ object StormAutoTune {
                 // Rate counts wall time including TLS; benchmarks the user
                 // actually experiences, not the best-case transfer window.
                 if (bodyBytes < 8 * 1024) return@withContext null
-                (bodyBytes / 1024) / (elapsedNs / 1_000_000_000.0).toLong().coerceAtLeast(1)
+                val elapsedSec = (elapsedNs / 1_000_000_000.0).coerceAtLeast(0.001)
+                ((bodyBytes / 1024.0) / elapsedSec).toLong().coerceAtLeast(1L)
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
                 null

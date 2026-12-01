@@ -60,23 +60,25 @@ import com.ahoura.asha_scanner_ip.ui.theme.Vazirmatn
 fun CyberTrafficHopHud(
     isConnected: Boolean,
     carrierName: String,
-    exitLocation: String = "🇩🇪 Germany",
+    exitLocation: String = "🌐 Auto",
     onClick: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val s = LocalStrings.current
     val lang = LocalLang.current
 
-    val transition = rememberInfiniteTransition(label = "hop_laser")
-    val laserProgress by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1800, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "laser"
-    )
+    val laserProgress = if (isConnected) {
+        val transition = rememberInfiniteTransition(label = "hop_laser")
+        transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(1800, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "laser"
+        ).value
+    } else -1f
 
     Box(
         modifier = modifier

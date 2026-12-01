@@ -161,9 +161,10 @@ object ProxyParser {
         }
         // recover: port digits may be immediately followed by query (no '?')
         val digits = portPart.takeWhile { it.isDigit() }
-        if (digits.isEmpty()) throw ParseException("invalid port in: $hp")
+        val port = digits.toIntOrNull()
+        if (port == null || port !in 1..65535) throw ParseException("invalid port in: $hp")
         val recovered = portPart.substring(digits.length).removePrefix("&").removePrefix("?")
-        return Triple(host, digits.toInt(), recovered)
+        return Triple(host, port, recovered)
     }
 
     private fun parseQuery(qs: String): Map<String, String> {

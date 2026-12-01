@@ -10,6 +10,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -180,31 +181,37 @@ class SpeedTestEngine(private val socksPort: Int? = null) {
             runSchedule()
             if (stopped) return finishStopped()
 
-            _state.value = _state.value.copy(
-                phase = SpeedTestPhase.Done,
-                liveMbps = 0.0,
-                progress = 1f,
-            )
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            _state.value = _state.value.copy(
-                phase = SpeedTestPhase.Error,
-                error = e.message ?: "Speed test failed",
-            )
-        } finally {
-            if (_state.value.running) {
-                _state.value = _state.value.copy(
-                    phase = if (stopped) SpeedTestPhase.Stopped else SpeedTestPhase.Error,
+            _state.update {
+                it.copy(
+                    phase = SpeedTestPhase.Done,
                     liveMbps = 0.0,
                     progress = 1f,
                 )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            _state.update {
+                it.copy(
+                    phase = SpeedTestPhase.Error,
+                    error = e.message ?: "Speed test failed",
+                )
+            }
+        } finally {
+            _state.update {
+                if (it.running) {
+                    it.copy(
+                        phase = if (stopped) SpeedTestPhase.Stopped else SpeedTestPhase.Error,
+                        liveMbps = 0.0,
+                        progress = 1f,
+                    )
+                } else it
             }
         }
     }
 
     private fun finishStopped() {
-        _state.value = _state.value.copy(phase = SpeedTestPhase.Stopped, liveMbps = 0.0, progress = 1f)
+        _state.update { it.copy(phase = SpeedTestPhase.Stopped, liveMbps = 0.0, progress = 1f) }
     }
 
     private suspend fun measureIdleLatency() {
@@ -212,12 +219,16 @@ class SpeedTestEngine(private val socksPort: Int? = null) {
             if (stopped) return
             val ms = probeLatency() ?: return@repeat
             idlePings.add(ms)
-            _state.value = _state.value.copy(
-                liveMbps = ms,
-                pingMs = SpeedTestMath.percentile(idlePings, LATENCY_PERCENTILE),
-                jitterMs = SpeedTestMath.jitter(idlePings),
-                progress = (i + 1) / PING_COUNT.toFloat(),
-            )
+            val ping = SpeedTestMath.percentile(idlePings, LATENCY_PERCENTILE)
+            val jitter = SpeedTestMath.jitter(idlePings)
+            _state.update {
+                it.copy(
+                    liveMbps = ms,
+                    pingMs = ping,
+                    jitterMs = jitter,
+                    progress = (i + 1) / PING_COUNT.toFloat(),
+                )
+            }
         }
     }
 
@@ -251,10 +262,12 @@ class SpeedTestEngine(private val socksPort: Int? = null) {
     private fun finishedFor(upload: Boolean) = if (upload) upFinished else downFinished
 
     private suspend fun runRound(m: SpeedMeasurement) {
-        _state.value = _state.value.copy(
-            phase = if (m.upload) SpeedTestPhase.Upload else SpeedTestPhase.Download,
-            liveMbps = 0.0,
-        )
+        _state.update {
+            it.copy(
+                phase = if (m.upload) SpeedTestPhase.Upload else SpeedTestPhase.Download,
+                liveMbps = 0.0,
+            )
+        }
         var minDuration = Double.MAX_VALUE
 
         for (i in 0 until m.count) {
@@ -290,14 +303,16 @@ class SpeedTestEngine(private val socksPort: Int? = null) {
                     moved += delta
                     if (tick.elapsedNow().inWholeMilliseconds >= SAMPLE_MS) {
                         tick = TimeSource.Monotonic.markNow()
-                        _state.value = _state.value.copy(bytesUsed = spentBytes + moved)
+                        val total = spentBytes + moved
+                        _state.update { it.copy(bytesUsed = total) }
                     }
                     !stopped
                 },
             )
         }.getOrNull() ?: run {
             spentBytes += moved
-            _state.value = _state.value.copy(bytesUsed = spentBytes)
+            val total = spentBytes
+            _state.update { it.copy(bytesUsed = total) }
             return null
         }
 
@@ -329,15 +344,18 @@ class SpeedTestEngine(private val socksPort: Int? = null) {
             ?.let { it / 1_000_000.0 }
         val graph = list.map { SpeedSample(it.bps / 1_000_000.0) }
 
-        _state.value = _state.value.copy(
-            liveMbps = mbps,
-            progress = roundProgress,
-            bytesUsed = spentBytes,
-            downSamples = if (!upload) graph else _state.value.downSamples,
-            upSamples = if (upload) graph else _state.value.upSamples,
-            downloadMbps = if (!upload) agg ?: _state.value.downloadMbps else _state.value.downloadMbps,
-            uploadMbps = if (upload) agg ?: _state.value.uploadMbps else _state.value.uploadMbps,
-        )
+        val totalBytes = spentBytes
+        _state.update { current ->
+            current.copy(
+                liveMbps = mbps,
+                progress = roundProgress,
+                bytesUsed = totalBytes,
+                downSamples = if (!upload) graph else current.downSamples,
+                upSamples = if (upload) graph else current.upSamples,
+                downloadMbps = if (!upload) agg ?: current.downloadMbps else current.downloadMbps,
+                uploadMbps = if (upload) agg ?: current.uploadMbps else current.uploadMbps,
+            )
+        }
     }
 
     private suspend fun CoroutineScope.loadedLatencyLoop() {
@@ -345,13 +363,13 @@ class SpeedTestEngine(private val socksPort: Int? = null) {
             delay(LOADED_PROBE_MS)
             if (stopped) return
 
-            if (!_state.value.running || _state.value.phase == SpeedTestPhase.Ping) continue
+            val current = _state.value
+            if (!current.running || current.phase == SpeedTestPhase.Ping) continue
             val ms = probeLatency() ?: continue
             loadedPings.add(ms)
             while (loadedPings.size > LOADED_MAX_POINTS) loadedPings.removeAt(0)
-            _state.value = _state.value.copy(
-                loadedPingMs = SpeedTestMath.percentile(loadedPings, LATENCY_PERCENTILE),
-            )
+            val loaded = SpeedTestMath.percentile(loadedPings, LATENCY_PERCENTILE)
+            _state.update { it.copy(loadedPingMs = loaded) }
         }
     }
 

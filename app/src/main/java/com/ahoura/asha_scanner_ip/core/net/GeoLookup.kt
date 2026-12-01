@@ -26,8 +26,8 @@ object GeoLookup {
     )
 
     fun countryCodeToEmoji(code: String): String {
-        if (code.length != 2) return "🌐"
-        val upper = code.uppercase()
+        val upper = code.trim().uppercase(java.util.Locale.US)
+        if (upper.length != 2 || upper[0] !in 'A'..'Z' || upper[1] !in 'A'..'Z') return "🌐"
         val firstChar = Character.codePointAt(upper, 0) - 0x41 + 0x1F1E6
         val secondChar = Character.codePointAt(upper, 1) - 0x41 + 0x1F1E6
         return String(Character.toChars(firstChar)) + String(Character.toChars(secondChar))

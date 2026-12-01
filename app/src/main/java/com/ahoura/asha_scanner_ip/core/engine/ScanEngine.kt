@@ -21,7 +21,9 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import java.util.Collections
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -180,6 +182,7 @@ class ScanEngine(
 
         // ---- Phase 1b: Fallback ----
         var usingFallback = false
+        val fallbackSniByIp = HashMap<String, String>()
         if (healthy.isEmpty() && effectiveCfg.fallbackToDomains && effectiveCfg.fallbackDomains.isNotEmpty()) {
             log("No results in range scan. Attempting open-site fallback...")
             send(ScanProgress(phase = ScanPhase.RESOLVING, elapsedMs = elapsed(), usingFallback = true, latencyTrace = snapshotTrace(latencyTrace), logs = snapshotLogs()))
@@ -189,7 +192,10 @@ class ScanEngine(
             if (fbHosts.isNotEmpty()) {
                 usingFallback = true
                 val fbTasks = ArrayList<ProbeTask>(fbHosts.size * ports.size)
-                for (h in fbHosts) for (port in ports) fbTasks.add(ProbeTask(h.ip, port, h.domain))
+                for (h in fbHosts) {
+                    fallbackSniByIp[h.ip] = h.domain
+                    for (port in ports) fbTasks.add(ProbeTask(h.ip, port, h.domain))
+                }
                 grandTotal += fbTasks.size
                 log("Phase 1b: Probing ${fbTasks.size} domain-derived edges")
                 runProbePhase(
@@ -221,10 +227,11 @@ class ScanEngine(
 
         // ---- Phase 1.5: Stability Re-check ----
         log("Phase 1.5: Re-checking stability for top ${results.size} candidates")
-        val stabilityCount = effectiveCfg.stabilityCount
+        val stabilityCount = effectiveCfg.stabilityCount.coerceAtLeast(1)
         val stableResults = Collections.synchronizedList(ArrayList<ScanResult>())
         val sDone = AtomicInteger(0)
         val sTotal = results.size
+        val stabilitySemaphore = Semaphore(effectiveConcurrency.coerceIn(1, 16))
 
         send(ScanProgress(
             phase = ScanPhase.STABILITY, tested = grandTotal, total = grandTotal,
@@ -235,32 +242,35 @@ class ScanEngine(
         coroutineScope {
             results.forEach { r ->
                 launch(Dispatchers.IO) {
-                    var success = 0
-                    val samples = ArrayList<Long>()
-                    repeat(stabilityCount) {
-                        rateLimiter?.acquire()
-                        val check = prober.probe(r.ip, r.port, if (usingFallback) r.ip else null)
-                        if (check.healthy) {
-                            success++
-                            samples.addAll(check.latenciesMs)
+                    stabilitySemaphore.withPermit {
+                        var success = 0
+                        val samples = ArrayList<Long>()
+                        val preferredSni = if (usingFallback) fallbackSniByIp[r.ip] else null
+                        repeat(stabilityCount) {
+                            rateLimiter?.acquire()
+                            val check = prober.probe(r.ip, r.port, preferredSni)
+                            if (check.healthy) {
+                                success++
+                                samples.addAll(check.latenciesMs)
+                            }
+                            kotlinx.coroutines.delay(50L + java.util.Random().nextInt(100))
                         }
-                        kotlinx.coroutines.delay(50L + java.util.Random().nextInt(100))
+                        val passRate = success.toDouble() / stabilityCount
+                        stableResults.add(r.copy(passRate = passRate, latenciesMs = samples))
+                        val d = sDone.incrementAndGet()
+                        val current = synchronized(stableResults) {
+                            ArrayList(stableResults).sortedWith(
+                                compareByDescending<ScanResult> { it.passRate }
+                                    .thenBy { it.jitterMs }
+                                    .thenBy { it.avgLatencyMs }
+                            )
+                        }
+                        send(ScanProgress(
+                            phase = ScanPhase.STABILITY, tested = grandTotal, total = grandTotal,
+                            found = foundCount.get(), validated = d, validateTotal = sTotal,
+                            elapsedMs = elapsed(), best = current, usingFallback = usingFallback, logs = snapshotLogs()
+                        ))
                     }
-                    val passRate = success.toDouble() / stabilityCount
-                    stableResults.add(r.copy(passRate = passRate, latenciesMs = samples))
-                    val d = sDone.incrementAndGet()
-                    val current = synchronized(stableResults) {
-                        ArrayList(stableResults).sortedWith(
-                            compareByDescending<ScanResult> { it.passRate }
-                                .thenBy { it.jitterMs }
-                                .thenBy { it.avgLatencyMs }
-                        )
-                    }
-                    send(ScanProgress(
-                        phase = ScanPhase.STABILITY, tested = grandTotal, total = grandTotal,
-                        found = foundCount.get(), validated = d, validateTotal = sTotal,
-                        elapsedMs = elapsed(), best = current, usingFallback = usingFallback, logs = snapshotLogs()
-                    ))
                 }
             }
         }
@@ -361,8 +371,8 @@ class ScanEngine(
                         val now = System.currentTimeMillis()
 
                         // Periodic snapshot saving every 20 seconds
-                        if (now - lastSnapshotSave.get() >= 20_000) {
-                            if (lastSnapshotSave.compareAndSet(lastSnapshotSave.get(), now)) {
+                        val prevSave = lastSnapshotSave.get()
+                        if (now - prevSave >= 20_000 && lastSnapshotSave.compareAndSet(prevSave, now)) {
                                 val remainingStart = taskIndex.get().coerceAtMost(taskList.size)
                                 val remaining = taskList.subList(remainingStart, taskList.size).map { it.ip to it.port }
                                 ScanStateStore.save(
@@ -374,7 +384,6 @@ class ScanEngine(
                                         remainingTasks = remaining,
                                     )
                                 )
-                            }
                         }
 
                         val last = lastEmit.get()

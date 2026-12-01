@@ -65,7 +65,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.content.Context
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.window.Dialog
+import com.ahoura.asha_scanner_ip.core.guard.CoreConfig
+import com.ahoura.asha_scanner_ip.core.guard.SplitTunnelSettings
 import com.ahoura.asha_scanner_ip.core.vpn.VpnStats
 import com.ahoura.asha_scanner_ip.core.vpn.VpnStatus
 import com.ahoura.asha_scanner_ip.ui.i18n.Lang
@@ -219,6 +223,31 @@ fun LivePathDialog(
         else -> transport.uppercase()
     }
 
+    val context = LocalContext.current
+    val prefs = remember(context) { context.getSharedPreferences("settings", Context.MODE_PRIVATE) }
+    val splitSettings = remember(context) { SplitTunnelSettings(context) }
+    val quicBlock = prefs.getBoolean("guard_quic_block", true)
+    val webRtcBlock = prefs.getBoolean("guard_webrtc_block", true)
+    val ipv6Block = prefs.getBoolean("guard_ipv6_block", true)
+    val dnsSinkhole = prefs.getBoolean("guard_dns_sinkhole", true)
+    val isProxyOnly = vpnStats.tunnelMode.equals("proxy", ignoreCase = true)
+    val localSocksPort = if (isProxyOnly) CoreConfig.proxyListenPort(context) else CoreConfig.SOCKS_PORT
+    val appRoutingLabel = when (splitSettings.mode()) {
+        SplitTunnelSettings.Mode.ALL -> if (isFa) "تمام برنامه‌ها" else "All Apps"
+        SplitTunnelSettings.Mode.INCLUDE -> {
+            val count = splitSettings.packages().size
+            if (isFa) "فقط $count برنامه انتخاب‌شده".localizeDigits(lang) else "Only $count selected"
+        }
+        SplitTunnelSettings.Mode.EXCLUDE -> {
+            val count = splitSettings.packages().size
+            if (isFa) "به جز $count برنامه".localizeDigits(lang) else "Excluding $count apps"
+        }
+    }
+    fun onOff(enabled: Boolean, onFa: String, onEn: String): String = when {
+        enabled -> if (isFa) onFa else onEn
+        else -> if (isFa) "غیرفعال" else "Disabled"
+    }
+
     val effectiveCleanPeer = cleanIp?.takeIf { it.isNotBlank() }
         ?: vpnStats.activeProfile?.targetAddress
         ?: "Anycast Edge"
@@ -230,25 +259,29 @@ fun LivePathDialog(
             title = if (isFa) "گوشی و برنامه‌ها" else "Device & Applications",
             subtitle = if (isFa) "ترافیک محلی سیستم‌عامل" else "Local OS Traffic & Apps",
             tag = "LOCAL",
-            state = if (isFailed) HopState.FAILED else if (isConnected) HopState.ACTIVE else HopState.CONNECTING,
+            state = stateFor(true),
             details = listOf(
                 (if (isFa) "حالت تانل" else "Tunnel Mode") to vpnStats.tunnelMode.uppercase(),
                 (if (isFa) "آی‌پی شبکه محلی" else "LAN IP") to (vpnStats.localLanIp ?: "127.0.0.1"),
-                (if (isFa) "مسیربندی برنامه‌ها" else "App Routing") to (if (isFa) "تمام برنامه‌ها" else "All Apps"),
+                (if (isFa) "مسیربندی برنامه‌ها" else "App Routing") to appRoutingLabel,
             ),
         ),
         HopNode(
             key = "tun",
             icon = Icons.Filled.Hub,
             title = if (isFa) "رابط شبکه و فیلتر پکت" else "TUN Layer (Packet Filter)",
-            subtitle = if (isFa) "حفاظت ضد نشت و مسدودساز آنی QUIC" else "Anti-Leak Splice & QUIC Rejector",
+            subtitle = if (isProxyOnly) {
+                if (isFa) "غیرفعال در حالت پراکسی محلی" else "Bypassed in Local Proxy Mode"
+            } else {
+                if (isFa) "حفاظت ضد نشت و مسدودساز آنی QUIC" else "Anti-Leak Splice & QUIC Rejector"
+            },
             tag = "GUARD",
-            state = stateFor(true),
+            state = stateFor(!isProxyOnly),
             details = listOf(
-                (if (isFa) "مسدودساز UDP/443" else "QUIC Blocker") to (if (isFa) "پاسخ فوری ICMP Unreachable" else "Instant ICMP Port Unreachable"),
-                (if (isFa) "حفاظت نشت WebRTC" else "WebRTC Leak") to (if (isFa) "مسدودسازی STUN/TURN" else "STUN/TURN Drop Protection"),
-                (if (isFa) "ردیاب و تبلیغات" else "DNS Sinkhole") to (if (isFa) "مسدودسازی محلی سینک‌هول" else "Local Ad/Tracker Sinkhole"),
-                (if (isFa) "حفاظت نشت IPv6" else "IPv6 Leak") to (if (isFa) "مسدودسازی پکت‌های IPv6" else "IPv6 Packet Drop"),
+                (if (isFa) "مسدودساز UDP/443" else "QUIC Blocker") to onOff(quicBlock, "فعال (ICMP Unreachable)", "Enabled (ICMP Unreachable)"),
+                (if (isFa) "حفاظت نشت WebRTC" else "WebRTC Leak") to onOff(webRtcBlock, "فعال (مسدودسازی STUN/TURN)", "Enabled (STUN/TURN Drop)"),
+                (if (isFa) "ردیاب و تبلیغات" else "DNS Sinkhole") to onOff(dnsSinkhole, "فعال (سینک‌هول محلی)", "Enabled (Local Sinkhole)"),
+                (if (isFa) "حفاظت نشت IPv6" else "IPv6 Leak") to onOff(ipv6Block, "فعال (مسدودسازی IPv6)", "Enabled (IPv6 Drop)"),
             ),
         ),
         HopNode(
@@ -262,7 +295,7 @@ fun LivePathDialog(
                 (if (isFa) "پروتکل بیرونی" else "Transport") to outerTransportName,
                 (if (isFa) "آی‌پی تمیز کلودفلر" else "Clean Endpoint") to effectiveCleanPeer,
                 (if (isFa) "شکستن هدر TLS (Anti-DPI)" else "Anti-DPI ClientHello") to (if (isFa) "خردسازی هوشمند SNI" else "Intelligent SNI Shaper"),
-                (if (isFa) "پورت پراکسی محلی" else "Local SOCKS") to "127.0.0.1:1820",
+                (if (isFa) "پورت پراکسی محلی" else "Local SOCKS") to "127.0.0.1:$localSocksPort",
             ),
         ),
         HopNode(
@@ -278,7 +311,7 @@ fun LivePathDialog(
             state = stateFor(true),
             details = if (isChain) listOf(
                 (if (isFa) "موتور لایه داخلی" else "Inner Engine") to "Psiphon / Tor",
-                (if (isFa) "پورت پراکسی داخلی" else "Internal SOCKS") to "127.0.0.1:1819",
+                (if (isFa) "پورت پراکسی داخلی" else "Internal SOCKS") to "127.0.0.1:${CoreConfig.SOCKS_PORT}",
                 (if (isFa) "مسیر خروج" else "Route") to (if (isFa) "رمزنگاری‌شده از روی WARP" else "Encrypted over WARP"),
             ) else listOf(
                 (if (isFa) "نوع تانل" else "Tunnel Type") to (if (isCustom) "Custom Outbound" else "Native WireGuard / MASQUE"),
@@ -289,9 +322,9 @@ fun LivePathDialog(
             key = "internet",
             icon = Icons.Filled.Language,
             title = if (isFa) "اینترنت و مقصد نهایی" else "Internet & Egress",
-            subtitle = vpnStats.exitIp ?: (if (isFa) "در انتظار خروجی..." else "Resolving egress..."),
+            subtitle = vpnStats.exitIp ?: (if (isConnected || isConnecting) (if (isFa) "در انتظار خروجی..." else "Resolving egress...") else (if (isFa) "متصل نیست" else "Not connected")),
             tag = vpnStats.country ?: "EXIT",
-            state = if (isConnected) HopState.ACTIVE else if (isFailed) HopState.FAILED else HopState.CONNECTING,
+            state = stateFor(true),
             details = listOf(
                 (if (isFa) "آی‌پی عمومی خروجی" else "Exit Public IP") to (vpnStats.exitIp ?: "—"),
                 (if (isFa) "کشور سرور خروجی" else "Egress Country") to (vpnStats.country ?: "Cloudflare Anycast"),

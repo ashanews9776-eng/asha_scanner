@@ -90,8 +90,11 @@ object DnsProbe {
      * `id[2] | flags=0x0100 (RD) | qdcount=1 | an/ns/arcount=0 | QNAME | type=A | class=IN`
      */
     fun buildQuery(id: Int, domain: String): ByteArray {
-        val labels = domain.trim('.').split('.').filter { it.isNotEmpty() }
-        val out = ByteArray(12 + labels.sumOf { it.length + 1 } + 1 + 4)
+        val labelBytes = domain.trim('.').split('.')
+            .filter { it.isNotEmpty() }
+            .map { it.toByteArray(Charsets.US_ASCII) }
+            .map { if (it.size > 63) it.copyOf(63) else it }
+        val out = ByteArray(12 + labelBytes.sumOf { it.size + 1 } + 1 + 4)
         var i = 0
         out[i++] = (id ushr 8).toByte()
         out[i++] = id.toByte()
@@ -101,8 +104,7 @@ object DnsProbe {
         out[i++] = 0x00; out[i++] = 0x00   // ancount = 0
         out[i++] = 0x00; out[i++] = 0x00   // nscount = 0
         out[i++] = 0x00; out[i++] = 0x00   // arcount = 0
-        for (label in labels) {
-            val bytes = label.toByteArray(Charsets.US_ASCII)
+        for (bytes in labelBytes) {
             out[i++] = bytes.size.toByte()
             System.arraycopy(bytes, 0, out, i, bytes.size)
             i += bytes.size
@@ -149,13 +151,16 @@ object DnsProbe {
     /** Advance past a (possibly compressed) name field; returns the index after it. */
     private fun skipName(p: ByteArray, start: Int): Int {
         var i = start
-        while (i < p.size) {
+        var labels = 0
+        while (i < p.size && labels++ < 128) {
             val len = p[i].toInt() and 0xFF
             if (len == 0) return i + 1
-            if (len and 0xC0 == 0xC0) return i + 2        // compression pointer
-            i += 1 + len
+            if (len and 0xC0 == 0xC0) return (i + 2).coerceAtMost(p.size) // compression pointer
+            val next = i + 1 + len
+            if (next > p.size) return p.size
+            i = next
         }
-        return i
+        return p.size
     }
 
     /**
@@ -179,11 +184,15 @@ object DnsProbe {
             val addr = runCatching { InetAddress.getByName(resolver.ip) }.getOrNull() ?: break
             val recv = DatagramPacket(ByteArray(512), 512)
             val startedNs = System.nanoTime()
+            val deadlineNs = startedNs + timeoutMs * 1_000_000L
             DatagramSocket().use { socket ->
                 runCatching {
-                    socket.soTimeout = timeoutMs
+                    socket.soTimeout = timeoutMs.coerceAtLeast(1)
                     socket.send(DatagramPacket(query, query.size, addr, port))
                     while (true) {
+                        val remainingMs = (deadlineNs - System.nanoTime()) / 1_000_000L
+                        if (remainingMs <= 0L) break
+                        socket.soTimeout = remainingMs.toInt().coerceAtLeast(1)
                         socket.receive(recv)
                         if (isAnswer(recv.data.copyOf(recv.length), id)) {
                             val ms = (System.nanoTime() - startedNs) / 1_000_000
@@ -192,7 +201,7 @@ object DnsProbe {
                             if (best == null || ms < best!!) best = ms
                             break
                         }
-                        // stray/late packet for another id — keep listening
+                        // stray/late packet for another id — keep listening within overall deadline
                     }
                 }
             }

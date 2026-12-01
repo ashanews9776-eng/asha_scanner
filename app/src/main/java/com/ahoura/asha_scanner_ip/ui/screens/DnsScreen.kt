@@ -109,15 +109,26 @@ fun DnsScreen(
                 trailing = { Pill(appliedIp) },
             )
 
-            Column(
+            val sorted = remember(dns.results, dns.filteredResolvers) {
+                dns.filteredResolvers.sortedWith(
+                    compareBy<DnsProbe.ResolverDef> { r -> dns.results[r.ip]?.latencyMs ?: Long.MAX_VALUE }
+                        .thenBy { r -> r.name },
+                )
+            }
+
+            LazyColumn(
                 Modifier
                     .weight(1f)
+                    .fillMaxWidth()
                     .padding(horizontal = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Spacer(Modifier.size(4.dp))
+                item(key = "header_metrics") {
+                    Column {
+                        Spacer(Modifier.size(4.dp))
 
-                // ---- WhiteDNS-style Live Metrics Card ----
-                CyberCard(Modifier.fillMaxWidth()) {
+                        // ---- WhiteDNS-style Live Metrics Card ----
+                        CyberCard(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(4.dp)) {
                         Row(
                             Modifier.fillMaxWidth(),
@@ -359,39 +370,29 @@ fun DnsScreen(
                     )
                 }
 
-                Spacer(Modifier.size(8.dp))
+                        Spacer(Modifier.size(8.dp))
+                    }
+                }
 
                 // ---- Resolvers List ----
-                val sorted = remember(dns.results, dns.filteredResolvers) {
-                    dns.filteredResolvers.sortedWith(
-                        compareBy<DnsProbe.ResolverDef> { r -> dns.results[r.ip]?.latencyMs ?: Long.MAX_VALUE }
-                            .thenBy { r -> r.name },
+                items(sorted, key = { it.ip }) { r ->
+                    val res = dns.results[r.ip]
+                    ResolverRow(
+                        resolver = r,
+                        result = res,
+                        isFastest = fastest?.ip == r.ip,
+                        isApplied = appliedIp == r.ip,
+                        fa = fa,
+                        onClick = {
+                            vm.applyDns(r.ip)
+                            snack = s.dnsApplied
+                        },
+                        onDelete = if (r.category == DnsProbe.ResolverCategory.CUSTOM) {
+                            { vm.deleteCustomResolver(r.ip) }
+                        } else null,
                     )
                 }
-
-                LazyColumn(
-                    Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    items(sorted, key = { it.ip }) { r ->
-                        val res = dns.results[r.ip]
-                        ResolverRow(
-                            resolver = r,
-                            result = res,
-                            isFastest = fastest?.ip == r.ip,
-                            isApplied = appliedIp == r.ip,
-                            fa = fa,
-                            onClick = {
-                                vm.applyDns(r.ip)
-                                snack = s.dnsApplied
-                            },
-                            onDelete = if (r.category == DnsProbe.ResolverCategory.CUSTOM) {
-                                { vm.deleteCustomResolver(r.ip) }
-                            } else null,
-                        )
-                    }
-                    item { Spacer(Modifier.size(16.dp)) }
-                }
+                item(key = "footer_spacer") { Spacer(Modifier.size(16.dp)) }
             }
         }
 
@@ -463,7 +464,7 @@ fun DnsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showAddDialog = false }) {
-                    Text(s.scanAgain, color = TextMutedC)
+                    Text(s.cancel, color = TextMutedC)
                 }
             },
         )
@@ -512,7 +513,7 @@ fun DnsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showImportDialog = false }) {
-                    Text(s.scanAgain, color = TextMutedC)
+                    Text(s.cancel, color = TextMutedC)
                 }
             },
         )

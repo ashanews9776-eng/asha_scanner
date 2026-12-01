@@ -34,18 +34,19 @@ object TunnelStatus {
     var isProxyMode: Boolean = false
         internal set
 
-    /** True when either data path is up: Rust core (proxy/other protocols) or tun2socks (VPN). */
-    fun isActive(): Boolean = NativeCore.isRunning() || Tun2SocksManager.isRunning || isProxyMode
+    /** True while the WOM (WireGuard-over-MASQUE via NativeAetherBridge) tunnel is active. */
+    @Volatile
+    var isWomActive: Boolean = false
+        internal set
+
+    /** True when any data path is up: Rust core, tun2socks, WOM bridge, or proxy mode. */
+    fun isActive(): Boolean = NativeCore.isRunning() || Tun2SocksManager.isRunning || isWomActive || isProxyMode
 
     /**
-     * True when the whole device is being routed through tun2socks.
-     *
-     * Deliberately NOT true in proxy mode — that is the entire distinction the
-     * setting exists to make, and anything asking this question wants the honest
-     * answer (e.g. the header's "all apps protected" claim).
+     * True when the whole device is being routed through a TUN interface.
      */
     val isWholeDeviceRouting: Boolean
-        get() = Tun2SocksManager.isRunning
+        get() = Tun2SocksManager.isRunning || isNativeTunMode || isWomActive
 
     /**
      * True while the Rust core is driving an Android TUN directly.

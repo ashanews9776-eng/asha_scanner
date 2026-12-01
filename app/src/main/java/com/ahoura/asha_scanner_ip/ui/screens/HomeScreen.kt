@@ -374,7 +374,7 @@ fun HomeScreen(
                 CyberTrafficHopHud(
                     isConnected = true,
                     carrierName = state.ispInfo.ifBlank { "Mobile Network" },
-                    exitLocation = vpnStats.country?.let { IpFormatter.flag(it) + " " + it } ?: "🇩🇪 Germany",
+                    exitLocation = vpnStats.country?.let { IpFormatter.flag(it) + " " + it } ?: "🌐 ${s.autoCountry}",
                     onClick = onVpn,
                     modifier = Modifier.fillMaxWidth()
                 )

@@ -15,6 +15,7 @@ object ConfigLinkBuilder {
     fun withAddress(proxy: ProxyConfig, ip: String, port: Int): String {
         val raw = proxy.raw
         if (raw.isBlank()) return "$ip:$port"
+        if (proxy.protocol == com.ahoura.asha_scanner_ip.core.model.Protocol.STORMDNS) return raw
 
         // 1. Separate the fragment (#remark)
         val hashIdx = raw.indexOf('#')
@@ -100,5 +101,5 @@ object ConfigLinkBuilder {
         s.contains(":") || Regex("^\\d{1,3}(\\.\\d{1,3}){3}$").matches(s)
 
     private fun isCloudflareTlsPort(port: Int): Boolean =
-        port in listOf(443, 2053, 2083, 2087, 2095, 2096, 8443)
+        port in listOf(443, 2053, 2083, 2087, 2096, 8443)
 }

@@ -196,8 +196,9 @@ fun SectionLabel(label: String, modifier: Modifier = Modifier, color: Color = Ac
         Box(Modifier.size(width = 3.dp, height = 12.dp).background(color))
         Box(Modifier.size(8.dp))
         Text(
-            label.uppercase(),
-            color = color, fontFamily = monoFamily(lang), fontSize = 10.sp, letterSpacing = 1.sp,
+            if (lang == Lang.FA) label else label.uppercase(),
+            color = color, fontFamily = monoFamily(lang), fontSize = 10.sp,
+            letterSpacing = if (lang == Lang.FA) 0.sp else 1.sp,
             fontWeight = FontWeight.Bold,
         )
     }
@@ -219,7 +220,7 @@ fun Pill(
     ) {
         Text(
             text, color = textColor, fontFamily = monoFamily(lang),
-            fontSize = 9.sp, letterSpacing = 0.5.sp, fontWeight = FontWeight.Bold,
+            fontSize = 9.sp, letterSpacing = if (lang == Lang.FA) 0.sp else 0.5.sp, fontWeight = FontWeight.Bold,
         )
     }
 }
@@ -247,8 +248,9 @@ fun CyberAppBar(
             Box(Modifier.size(12.dp))
         }
         Text(
-            title.uppercase(),
-            color = TextPrimaryC, fontFamily = displayFamily(lang), fontSize = 16.sp, letterSpacing = 1.5.sp,
+            if (lang == Lang.FA) title else title.uppercase(),
+            color = TextPrimaryC, fontFamily = displayFamily(lang), fontSize = 16.sp,
+            letterSpacing = if (lang == Lang.FA) 0.sp else 1.5.sp,
             fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f),
         )
         if (trailing != null) {
@@ -308,7 +310,11 @@ fun GhostFileButton(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(icon, null, tint = color, modifier = Modifier.size(16.dp))
             Box(Modifier.size(8.dp))
-            Text(label.uppercase(), color = color, fontFamily = monoFamily(lang), fontSize = 11.sp, letterSpacing = 1.sp)
+            Text(
+                if (lang == Lang.FA) label else label.uppercase(),
+                color = color, fontFamily = monoFamily(lang), fontSize = 11.sp,
+                letterSpacing = if (lang == Lang.FA) 0.sp else 1.sp,
+            )
         }
     }
 }
@@ -337,9 +343,11 @@ fun MenuItemCard(
             }
             Box(Modifier.size(14.dp))
             Column(Modifier.weight(1f)) {
+                val lang = LocalLang.current
                 Text(
                     title, color = if (active) TextPrimaryC else TextPrimaryC.copy(alpha = 0.5f),
-                    fontFamily = displayFamily(LocalLang.current), fontSize = 15.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.5.sp,
+                    fontFamily = displayFamily(lang), fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                    letterSpacing = if (lang == Lang.FA) 0.sp else 0.5.sp,
                 )
                 Text(
                     desc, color = if (active) TextSecondaryC else TextSecondaryC.copy(alpha = 0.5f),
@@ -377,8 +385,9 @@ fun KvInput(
     val lang = LocalLang.current
     Column(modifier.fillMaxWidth()) {
         Text(
-            label.uppercase(),
-            color = TextMutedC, fontFamily = monoFamily(lang), fontSize = 10.sp, letterSpacing = 1.sp,
+            if (lang == Lang.FA) label else label.uppercase(),
+            color = TextMutedC, fontFamily = monoFamily(lang), fontSize = 10.sp,
+            letterSpacing = if (lang == Lang.FA) 0.sp else 1.sp,
             modifier = Modifier.padding(start = 2.dp, bottom = 4.dp)
         )
         androidx.compose.foundation.text.BasicTextField(

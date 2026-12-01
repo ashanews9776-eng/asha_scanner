@@ -140,8 +140,14 @@ object IdentityProvisioner {
             Log.i(TAG, "account API already measured blocked on this network — skipping the probe")
             return false
         }
+        val connection = try {
+            URL(API_REGISTER_URL).openConnection() as HttpURLConnection
+        } catch (e: Exception) {
+            Log.i(TAG, "account API not reachable directly: ${e.message}")
+            apiBlockedSince = System.currentTimeMillis()
+            return false
+        }
         return try {
-            val connection = URL(API_REGISTER_URL).openConnection() as HttpURLConnection
             connection.connectTimeout = 3000
             connection.readTimeout = 3000
             connection.requestMethod = "POST"
@@ -155,6 +161,8 @@ object IdentityProvisioner {
             Log.i(TAG, "account API not reachable directly: ${e.message}")
             apiBlockedSince = System.currentTimeMillis()
             false
+        } finally {
+            connection.disconnect()
         }
     }
 
@@ -282,30 +290,35 @@ object IdentityProvisioner {
             put("fcm_token", "")
             put("tos", nowIso())
             put("model", android.os.Build.MODEL)
-            put("serial_number", android.os.Build.SERIAL ?: "unknown")
+            put("serial_number", "unknown")
             put("locale", java.util.Locale.getDefault().toString())
             put("key_type", "curve25519")
             put("tunnel_type", "wireguard")
         }
+        var connection: HttpURLConnection? = null
         return try {
-            val connection = URL(API_REGISTER_URL).openConnection(socks) as HttpURLConnection
-            connection.connectTimeout = 20_000
-            connection.readTimeout = 20_000
-            connection.requestMethod = "POST"
-            connection.setRequestProperty("Content-Type", "application/json")
-            connection.setRequestProperty("User-Agent", USER_AGENT)
-            connection.setRequestProperty("CF-Client-Version", CLIENT_VERSION)
-            connection.outputStream.use { it.write(body.toString().toByteArray()) }
+            connection = (URL(API_REGISTER_URL).openConnection(socks) as HttpURLConnection).apply {
+                connectTimeout = 20_000
+                readTimeout = 20_000
+                requestMethod = "POST"
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("User-Agent", USER_AGENT)
+                setRequestProperty("CF-Client-Version", CLIENT_VERSION)
+            }
+            connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
             val code = connection.responseCode
             if (code !in 200..299) {
                 Log.w(TAG, "registration through SHARD returned HTTP $code")
                 return null
             }
-            val response = connection.inputStream.bufferedReader().readText()
+            val response = connection.inputStream.bufferedReader().use { it.readText() }
             saveIdentity(context, protocol, JSONObject(response))
         } catch (e: Exception) {
             Log.w(TAG, "registration through SHARD failed: ${e.message}")
             null
+        } finally {
+            connection?.disconnect()
         }
     }
 
@@ -334,7 +347,7 @@ object IdentityProvisioner {
                 appendLine("gateway_proxy = \"\"")
                 appendLine("assigned_endpoint = \"${config.optString("endpoint")}\"")
             }
-            val base = File(context.filesDir, "aether.toml")
+            val base = File(context.filesDir, "uac-pow.toml")
             val target = when (protocol.lowercase()) {
                 "masque" -> siblingFile(base, "masque")
                 "gool", "warp-in-warp", "wow" -> {

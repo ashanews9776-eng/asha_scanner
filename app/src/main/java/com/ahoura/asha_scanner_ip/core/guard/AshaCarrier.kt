@@ -24,9 +24,6 @@ object AshaCarrier {
         val isEthernet = caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true
 
         if (isWifi || isEthernet) {
-            // Wi-Fi or Ethernet: verify SIM operator as well, in case user is on hotspot or cellular Wi-Fi modem
-            val simCarrier = checkTelephony(context)
-            if (simCarrier != "unknown") return simCarrier
             return "fixed"
         }
 

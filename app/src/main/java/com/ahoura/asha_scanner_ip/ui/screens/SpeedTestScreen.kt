@@ -51,6 +51,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalContext
+import com.ahoura.asha_scanner_ip.core.guard.CoreConfig
 import com.ahoura.asha_scanner_ip.core.net.SpeedTestEngine
 import com.ahoura.asha_scanner_ip.core.net.SpeedTestPhase
 import com.ahoura.asha_scanner_ip.core.guard.TunnelStatus
@@ -81,9 +83,11 @@ fun SpeedTestScreen(
     val s = LocalStrings.current
     val scope = rememberCoroutineScope()
 
-    // If VPN active, route speedtest through local SOCKS port (1821 / 1819)
-    val socksPort = if (TunnelStatus.isActive()) 1821 else null
-    val engine = remember { SpeedTestEngine(socksPort) }
+    val context = LocalContext.current
+    // Only route through local SOCKS in proxy-only mode; in whole-device VPN mode
+    // traffic already traverses the active TUN interface (1821 is Tor-only).
+    val socksPort = if (TunnelStatus.isProxyMode) CoreConfig.proxyListenPort(context) else null
+    val engine = remember(socksPort) { SpeedTestEngine(socksPort) }
     val state by engine.state.collectAsState()
 
     DisposableEffect(engine) {

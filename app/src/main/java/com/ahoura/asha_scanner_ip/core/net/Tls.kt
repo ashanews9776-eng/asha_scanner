@@ -102,8 +102,10 @@ object Tls {
         return ssl
     }
 
+    private val IPV4_LITERAL = Regex("^\\d{1,3}(\\.\\d{1,3}){3}$")
+
     private fun isIpLiteral(s: String): Boolean =
-        s.isNotEmpty() && (s[0].isDigit() || s.contains(':'))
+        s.isNotEmpty() && (s.contains(':') || IPV4_LITERAL.matches(s))
 
     fun isCloudflareTlsPort(port: Int): Boolean =
         port in listOf(443, 2053, 2083, 2087, 2096, 8443)

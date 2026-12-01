@@ -60,16 +60,18 @@ fun CyberTrafficOscilloscope(
     val s = LocalStrings.current
     val lang = LocalLang.current
 
-    val transition = rememberInfiniteTransition(label = "traffic_wave")
-    val phase by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 2f * PI.toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(if (isConnected) 2400 else 6000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "phase"
-    )
+    val phase = if (isConnected) {
+        val transition = rememberInfiniteTransition(label = "traffic_wave")
+        transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 2f * PI.toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(2400, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "phase"
+        ).value
+    } else 0f
 
     Box(
         modifier = modifier

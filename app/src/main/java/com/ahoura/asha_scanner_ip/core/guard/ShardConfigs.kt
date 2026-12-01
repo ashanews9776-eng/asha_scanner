@@ -184,7 +184,7 @@ object ShardConfigs {
     private const val CUSTOM_CF_IP_PREF = "shard_custom_cf_ip"
 
     /** Schemes we can actually run. Anything else in the file is skipped. */
-    private val SUPPORTED = setOf("vless", "trojan", "anytls")
+    private val SUPPORTED = setOf("vless", "trojan")
 
     /**
      * Get the user's custom Cloudflare IP, if set.
@@ -266,7 +266,7 @@ object ShardConfigs {
         val security = params["security"]?.lowercase(Locale.US).orEmpty().ifEmpty { "none" }
         // Only ws and xhttp are implemented for xray.
         val network = params["type"]?.lowercase(Locale.US).orEmpty().ifEmpty { "tcp" }
-        if (scheme != "anytls" && network != "ws" && network != "xhttp") return null
+        if (network != "ws" && network != "xhttp") return null
 
         // Exhaustive parity: every query param is read verbatim.
         // No normalization, no defaults — the publisher's own tuning is the source of truth.

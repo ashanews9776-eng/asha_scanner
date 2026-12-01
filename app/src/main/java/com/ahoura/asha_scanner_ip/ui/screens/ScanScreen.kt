@@ -26,6 +26,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
@@ -162,6 +163,15 @@ fun ScanLiveScreen(vm: ScanViewModel, onCancel: () -> Unit, onFinished: () -> Un
                     fontFamily = monoFamily(lang), fontSize = 8.sp, letterSpacing = 1.sp
                 )
             }
+            Box(
+                Modifier.size(32.dp).clip(RoundedCornerShape(4.dp)).background(GoldC.copy(alpha = 0.10f))
+                    .border(0.5.dp, GoldC.copy(alpha = 0.45f), RoundedCornerShape(4.dp))
+                    .clickable { showGuide = true },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Filled.Info, contentDescription = s.gradeLegend, tint = GoldC, modifier = Modifier.size(16.dp))
+            }
+            Spacer(Modifier.size(6.dp))
             Box(
                 Modifier.clip(RoundedCornerShape(4.dp)).background(RedC.copy(alpha = 0.08f))
                     .border(0.5.dp, RedC.copy(alpha = 0.4f), RoundedCornerShape(4.dp))

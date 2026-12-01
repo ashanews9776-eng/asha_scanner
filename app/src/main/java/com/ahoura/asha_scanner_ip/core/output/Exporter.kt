@@ -65,13 +65,17 @@ object Exporter {
         appendLine("# endpoint, avg_latency_ms, speed_mbps, colo, loss%")
         results.forEach { r ->
             appendLine(
-                "%s, %.0f, %.2f, %s, %.0f".format(
-                    r.endpoint,
-                    r.avgLatencyMs,
-                    r.throughputMbps,
-                    r.colo.ifBlank { "-" },
-                    r.loss * 100,
-                )
+                java.util.Locale.US.let { locale ->
+                    String.format(
+                        locale,
+                        "%s, %.0f, %.2f, %s, %.0f",
+                        r.endpoint,
+                        r.avgLatencyMs,
+                        r.throughputMbps,
+                        r.colo.ifBlank { "-" },
+                        r.loss * 100,
+                    )
+                }
             )
         }
     }

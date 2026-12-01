@@ -138,7 +138,7 @@ class Prober(private val cfg: ScanConfig) {
 
     private data class TraceResp(val status: Int, val colo: String)
 
-    private fun httpTrace(ssl: SSLSocket?, plain: Socket?, hostHeader: String, timeoutMs: Int): TraceResp? {
+    private suspend fun httpTrace(ssl: SSLSocket?, plain: Socket?, hostHeader: String, timeoutMs: Int): TraceResp? {
         if (ssl == null && plain == null) return null
         
         val socket = ssl ?: plain!!
@@ -163,7 +163,7 @@ class Prober(private val cfg: ScanConfig) {
                 out.write(bytes, i, len)
                 out.flush()
                 // Randomized delay between 1-5ms to dodge pattern detection
-                Thread.sleep(1L + Random.nextLong(4))
+                delay(1L + Random.nextLong(4))
             }
         } else {
             out.write(bytes)

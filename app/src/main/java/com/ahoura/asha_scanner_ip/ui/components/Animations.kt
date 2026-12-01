@@ -187,17 +187,24 @@ fun RadarSweep(
     blips: Int = 0,
     active: Boolean = true,
 ) {
-    val transition = rememberInfiniteTransition(label = "radar")
-    val angle by transition.animateFloat(
-        initialValue = 0f, targetValue = 360f,
-        animationSpec = infiniteRepeatable(tween(2200, easing = LinearEasing), RepeatMode.Restart),
-        label = "sweep",
-    )
-    val pulse by transition.animateFloat(
-        initialValue = 0f, targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(1400, easing = LinearEasing), RepeatMode.Reverse),
-        label = "pulse",
-    )
+    val angle: Float
+    val pulse: Float
+    if (active) {
+        val transition = rememberInfiniteTransition(label = "radar")
+        angle = transition.animateFloat(
+            initialValue = 0f, targetValue = 360f,
+            animationSpec = infiniteRepeatable(tween(2200, easing = LinearEasing), RepeatMode.Restart),
+            label = "sweep",
+        ).value
+        pulse = transition.animateFloat(
+            initialValue = 0f, targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(1400, easing = LinearEasing), RepeatMode.Reverse),
+            label = "pulse",
+        ).value
+    } else {
+        angle = 0f
+        pulse = 0f
+    }
     val n = blips.coerceIn(0, 24)
     val spots = remember(n) {
         List(n) {
@@ -274,13 +281,20 @@ fun LatencyOscilloscope(
     color: Color = Accent,
     active: Boolean = true,
 ) {
-    val transition = rememberInfiniteTransition(label = "scope")
-    val sweep by transition.animateFloat(
-        0f, 1f, infiniteRepeatable(tween(2000, easing = LinearEasing), RepeatMode.Restart), label = "sweep",
-    )
-    val pulse by transition.animateFloat(
-        0f, 1f, infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Reverse), label = "pulse",
-    )
+    val sweep: Float
+    val pulse: Float
+    if (active) {
+        val transition = rememberInfiniteTransition(label = "scope")
+        sweep = transition.animateFloat(
+            0f, 1f, infiniteRepeatable(tween(2000, easing = LinearEasing), RepeatMode.Restart), label = "sweep",
+        ).value
+        pulse = transition.animateFloat(
+            0f, 1f, infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Reverse), label = "pulse",
+        ).value
+    } else {
+        sweep = 0f
+        pulse = 0f
+    }
     Canvas(modifier) {
         if (size.width <= 0f || size.height <= 0f) return@Canvas
         val w = size.width

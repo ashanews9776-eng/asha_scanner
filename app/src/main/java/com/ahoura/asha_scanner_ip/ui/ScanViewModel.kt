@@ -567,7 +567,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
             !com.ahoura.asha_scanner_ip.core.vpn.VpnManager.stats.value.status.isActive
 
         dnsTestJob?.cancel()
-        dnsTestJob = viewModelScope.launch {
+        dnsTestJob = viewModelScope.launch(Dispatchers.IO) {
             if (!resume) {
                 _dnsState.update {
                     it.copy(
@@ -758,8 +758,8 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
 
     fun exportWorkingResolversText(): String {
         return _dnsState.value.results.values
-            .filter { it.latencyMs != null }
-            .sortedBy { it.latencyMs }
+            .filter { it.nativeValid || it.latencyMs != null }
+            .sortedBy { it.latencyMs ?: Long.MAX_VALUE }
             .joinToString("\n") { "${it.name}|${it.ip}" }
     }
 
@@ -888,14 +888,14 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         com.ahoura.asha_scanner_ip.core.vpn.VpnManager.init(app)
-        com.ahoura.asha_scanner_ip.core.engine.ScanStateStore.init(app.filesDir)
-        val existingSnapshot = com.ahoura.asha_scanner_ip.core.engine.ScanStateStore.load()
-        if (existingSnapshot != null) {
-            _state.update { it.copy(resumeSnapshot = existingSnapshot) }
-        }
 
-        // Load the precise Cloudflare IPv4 ranges and settings off the main thread.
+        // Load snapshot, Cloudflare IPv4 ranges, and settings off the main thread.
         viewModelScope.launch(Dispatchers.IO) {
+            com.ahoura.asha_scanner_ip.core.engine.ScanStateStore.init(app.filesDir)
+            val existingSnapshot = com.ahoura.asha_scanner_ip.core.engine.ScanStateStore.load()
+            if (existingSnapshot != null) {
+                _state.update { it.copy(resumeSnapshot = existingSnapshot) }
+            }
             val ranges = readAssetLines("cf_ipv4.txt")
             val domains = readAssetLines("cf_domains.txt")
             bundledDomains = domains
@@ -964,7 +964,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
     private fun fetchCloudflareTrace(): TraceBasic? {
         val endpoints = listOf(
             "https://1.1.1.1/cdn-cgi/trace",
-            "http://1.1.1.1/cdn-cgi/trace"
+            "https://cloudflare.com/cdn-cgi/trace"
         )
         
         for (urlStr in endpoints) {
@@ -975,7 +975,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
                 conn.connectTimeout = 3000
                 conn.readTimeout = 3000
                 if (conn.responseCode == 200) {
-                    val lines = conn.inputStream.bufferedReader().readLines()
+                    val lines = conn.inputStream.bufferedReader().use { it.readLines() }
                     val colo = lines.find { it.startsWith("colo=") }?.split("=")?.getOrNull(1) ?: "???"
                     val loc = lines.find { it.startsWith("loc=") }?.split("=")?.getOrNull(1) ?: "??"
                     val asLine = lines.find { it.startsWith("as=") }?.split("=")?.getOrNull(1) ?: ""
@@ -996,14 +996,14 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     return TraceBasic(colo, loc, isp)
                 }
-            } catch (e: Exception) { continue } finally { conn?.disconnect() }
+            } catch (_: Exception) { continue } finally { conn?.disconnect() }
         }
         return null
     }
 
     private fun fetchIspFromMultipleApis(): String? {
         val apis = listOf(
-            "http://ip-api.com/json/?fields=isp",
+            "https://ipwho.is/",
             "https://api.db-ip.com/v2/free/self/organization"
         )
         for (apiUrl in apis) {
@@ -1014,16 +1014,40 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
                 conn.connectTimeout = 2500
                 conn.readTimeout = 2500
                 if (conn.responseCode == 200) {
-                    val res = conn.inputStream.bufferedReader().readText().trim()
-                    val found = "\"([^\"]+)\"".toRegex().findAll(res).lastOrNull()?.groupValues?.get(1)
-                    if (found != null && found.length < 40 && !found.contains("{")) return found
+                    val res = conn.inputStream.bufferedReader().use { it.readText() }.trim()
+                    val found = if (res.startsWith("{")) {
+                        val obj = org.json.JSONObject(res)
+                        obj.optJSONObject("connection")?.optString("isp")?.takeIf { it.isNotBlank() }
+                            ?: obj.optString("isp").takeIf { it.isNotBlank() }
+                            ?: obj.optString("organization").takeIf { it.isNotBlank() }
+                    } else {
+                        res.removeSurrounding("\"").takeIf { it.isNotBlank() }
+                    }
+                    if (found != null && found.length < 48 && !found.contains("{")) return found
                 }
-            } catch (e: Exception) { continue } finally { conn?.disconnect() }
+            } catch (_: Exception) { continue } finally { conn?.disconnect() }
         }
         return null
     }
 
     private data class TraceBasic(val colo: String, val loc: String, val isp: String)
+
+    private fun isRemoteVersionNewer(remoteTag: String, currentVersionName: String): Boolean {
+        fun parseParts(v: String): List<Int> =
+            v.trim().removePrefix("v").removePrefix("V")
+                .substringBefore('-')
+                .split('.')
+                .map { it.toIntOrNull() ?: 0 }
+        val r = parseParts(remoteTag)
+        val c = parseParts(currentVersionName)
+        val len = maxOf(r.size, c.size)
+        for (i in 0 until len) {
+            val rv = r.getOrElse(i) { 0 }
+            val cv = c.getOrElse(i) { 0 }
+            if (rv != cv) return rv > cv
+        }
+        return false
+    }
 
     private fun checkUpdate() {
         var conn: java.net.HttpURLConnection? = null
@@ -1036,23 +1060,22 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
             conn.setRequestProperty("Accept", "application/vnd.github.v3+json")
 
             if (conn.responseCode == 200) {
-                val response = conn.inputStream.bufferedReader().readText()
-                // Crude but effective JSON extraction for tag_name, html_url and body
-                val tagName = "\"tag_name\"\\s*:\\s*\"([^\"]+)\"".toRegex().find(response)?.groupValues?.get(1)
-                val htmlUrl = "\"html_url\"\\s*:\\s*\"([^\"]+)\"".toRegex().find(response)?.groupValues?.get(1)
-                val body = "\"body\"\\s*:\\s*\"([^\"]+)\"".toRegex().find(response)?.groupValues?.get(1)
-                    ?.replace("\\r\\n", "\n")?.replace("\\n", "\n")
+                val response = conn.inputStream.bufferedReader().use { it.readText() }
+                val json = org.json.JSONObject(response)
+                val tagName = json.optString("tag_name").takeIf { it.isNotBlank() }
+                val htmlUrl = json.optString("html_url").takeIf { it.isNotBlank() }
+                val body = json.optString("body").takeIf { it.isNotBlank() }
 
                 val app = getApplication<Application>()
                 val packageInfo = app.packageManager.getPackageInfo(app.packageName, 0)
-                val currentVersion = "v${packageInfo.versionName}"
+                val currentVersionName = packageInfo.versionName ?: "0.0.0"
 
-                if (tagName != null && htmlUrl != null && tagName != currentVersion) {
+                if (tagName != null && htmlUrl != null && isRemoteVersionNewer(tagName, currentVersionName)) {
                     _state.update { it.copy(updateInfo = UpdateInfo(tagName, htmlUrl, body)) }
                 }
             }
         } catch (e: Exception) {
-            e.printStackTrace()
+            android.util.Log.w("ScanViewModel", "Update check failed: ${e.message}")
         } finally {
             conn?.disconnect()
         }
@@ -1243,8 +1266,10 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun discardResume() {
-        com.ahoura.asha_scanner_ip.core.engine.ScanStateStore.clear()
         _state.update { it.copy(resumeSnapshot = null) }
+        viewModelScope.launch(Dispatchers.IO) {
+            com.ahoura.asha_scanner_ip.core.engine.ScanStateStore.clear()
+        }
     }
 
     fun start(resume: Boolean = false) {
@@ -1288,8 +1313,19 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
                         }
                     }
                 }
-            } catch (_: Throwable) {
-                // cancellation or unexpected error — handled by stop()/final state
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                android.util.Log.e("ScanViewModel", "Scan failed unexpectedly", t)
+                _state.update { st ->
+                    st.copy(
+                        isScanning = false,
+                        progress = st.progress.copy(
+                            phase = ScanPhase.ERROR,
+                            error = t.message ?: t.javaClass.simpleName,
+                        ),
+                    )
+                }
             } finally {
                 _state.update { st ->
                     if (st.progress.phase == ScanPhase.PROBING || st.progress.phase == ScanPhase.VALIDATING)
@@ -1304,19 +1340,27 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
         scanJob?.cancel()
         scanJob = null
         subServer.stop()
-        val snapshot = com.ahoura.asha_scanner_ip.core.engine.ScanStateStore.load()
         _state.update {
             it.copy(
                 isScanning = false,
                 subUrl = null,
-                resumeSnapshot = snapshot,
                 progress = it.progress.copy(phase = ScanPhase.CANCELLED),
             )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val snapshot = com.ahoura.asha_scanner_ip.core.engine.ScanStateStore.load()
+            _state.update { it.copy(resumeSnapshot = snapshot) }
         }
     }
 
     override fun onCleared() {
+        scanJob?.cancel()
+        dnsTestJob?.cancel()
+        stormTuneJob?.cancel()
+        nativeScanHandle?.cancel()
+        nativeScanHandle = null
         subServer.stop()
+        super.onCleared()
     }
 
     fun reset() {

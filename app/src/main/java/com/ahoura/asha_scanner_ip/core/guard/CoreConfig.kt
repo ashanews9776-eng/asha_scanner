@@ -1221,7 +1221,7 @@ object CoreConfig {
         val wireMode = if (mode == "vpn") "tun" else mode
         val json = JSONObject().apply {
             put("mode", wireMode)
-            put("configPath", File(context.filesDir, "aether.toml").absolutePath)
+            put("configPath", File(context.filesDir, "uac-pow.toml").absolutePath)
             put("listenPort", listenPort)
             put("lanSharing", lanSharingEnabled(context) && mode == "proxy")
             put("lanUsername", "")

@@ -134,7 +134,7 @@ fun UpdateDialog(
                             .border(0.5.dp, AccentBorder, RoundedCornerShape(4.dp))
                             .clickable {
                                 val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-                                context.startActivity(intent)
+                                runCatching { context.startActivity(intent) }
                                 onDismiss()
                             }
                             .padding(horizontal = 16.dp, vertical = 10.dp)

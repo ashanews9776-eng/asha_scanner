@@ -15,6 +15,7 @@ import com.ahoura.asha_scanner_ip.core.guard.GuardVpnService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -25,6 +26,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.net.Socket
 import javax.net.ssl.SSLSocket
+import kotlin.math.roundToLong
 
 /**
  * Singleton controller managing VPN state, connection intents, ping measurement,
@@ -32,10 +34,12 @@ import javax.net.ssl.SSLSocket
  */
 object VpnManager {
 
+    private val PING_NUM_REGEX = Regex("\\d+(?:\\.\\d+)?")
+
     private val _stats = MutableStateFlow(VpnStats())
     val stats: StateFlow<VpnStats> = _stats.asStateFlow()
 
-    private val scope = CoroutineScope(Dispatchers.Main + Job())
+    private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private var durationJob: Job? = null
     private var connectedSinceMs: Long = 0L
     private var receiverRegistered = false
@@ -70,10 +74,6 @@ object VpnManager {
                                 // the connected state — clear it unless the
                                 // service sent an explicit connected detail.
                                 newDetail = detail
-                                if (connectedSinceMs == 0L) {
-                                    connectedSinceMs = System.currentTimeMillis()
-                                    startDurationTicker()
-                                }
                             }
                             GuardVpnService.STATUS_CONNECTING,
                             GuardVpnService.STATUS_STARTING,
@@ -83,21 +83,19 @@ object VpnManager {
                             }
                             GuardVpnService.STATUS_DISCONNECTED -> {
                                 newStatus = VpnStatus.DISCONNECTED
-                                connectedSinceMs = 0L
-                                stopDurationTicker()
                             }
                             GuardVpnService.STATUS_FAILED -> {
                                 newStatus = VpnStatus.ERROR
                                 newError = detail ?: "Connection failed"
-                                connectedSinceMs = 0L
-                                stopDurationTicker()
                             }
                         }
                     }
 
                     val newExitIp = exitIp ?: current.exitIp
                     val newCountry = country ?: current.country
-                    val pingMsVal = pingStr?.filter { it.isDigit() }?.toLongOrNull() ?: current.pingMs
+                    val pingMsVal = pingStr?.let {
+                        PING_NUM_REGEX.find(it)?.value?.toDoubleOrNull()?.roundToLong()
+                    } ?: current.pingMs
                     val tx = if (speedTx >= 0) speedTx else current.uploadBps
                     val rx = if (speedRx >= 0) speedRx else current.downloadBps
 
@@ -112,6 +110,19 @@ object VpnManager {
                         uploadBps = tx,
                         downloadBps = rx,
                     )
+                }
+
+                when (statusStr) {
+                    GuardVpnService.STATUS_CONNECTED -> {
+                        if (connectedSinceMs == 0L) {
+                            connectedSinceMs = System.currentTimeMillis()
+                            startDurationTicker()
+                        }
+                    }
+                    GuardVpnService.STATUS_DISCONNECTED,
+                    GuardVpnService.STATUS_FAILED -> {
+                        stopDurationTicker()
+                    }
                 }
             }
         }

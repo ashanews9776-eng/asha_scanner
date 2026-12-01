@@ -27,6 +27,7 @@ object MtuProbe {
         MtuConfig.Method.MASQUE to 196,
         MtuConfig.Method.WIREGUARD to 60,
         MtuConfig.Method.WOW to 280,
+        MtuConfig.Method.WOM to 256,
         MtuConfig.Method.PSIPHON to 40,
         MtuConfig.Method.TOR to 100,
         MtuConfig.Method.SHARD to 70,
@@ -107,13 +108,13 @@ object MtuProbe {
 
     private fun execPing(host: String, size: Int, timeoutMs: Int, dontFragment: Boolean): Boolean {
         val sanitized = host.trim()
-        if (sanitized.isEmpty() || sanitized.length > 253) return false
+        if (sanitized.isEmpty() || sanitized.length > 253 || sanitized.startsWith("-")) return false
         return try {
             val timeoutSec = (timeoutMs / 1000).coerceAtLeast(1)
             val pb = if (dontFragment) {
-                ProcessBuilder("ping", "-c", "1", "-s", size.toString(), "-M", "do", "-W", timeoutSec.toString(), sanitized)
+                ProcessBuilder("ping", "-c", "1", "-s", size.toString(), "-M", "do", "-W", timeoutSec.toString(), "--", sanitized)
             } else {
-                ProcessBuilder("ping", "-c", "1", "-s", size.toString(), "-W", timeoutSec.toString(), sanitized)
+                ProcessBuilder("ping", "-c", "1", "-s", size.toString(), "-W", timeoutSec.toString(), "--", sanitized)
             }
             pb.redirectErrorStream(true)
             val proc = pb.start()

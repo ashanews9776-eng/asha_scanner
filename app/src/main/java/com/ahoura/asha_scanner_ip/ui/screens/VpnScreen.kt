@@ -57,12 +57,17 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -146,6 +151,7 @@ import com.ahoura.asha_scanner_ip.core.guard.PsiphonRegions
 import com.ahoura.asha_scanner_ip.core.guard.TorManager
 import com.ahoura.asha_scanner_ip.core.guard.TorRegions
 import com.ahoura.asha_scanner_ip.core.guard.TlsFragmentMode
+import com.ahoura.asha_scanner_ip.core.guard.TunnelStatus
 
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material3.Button
@@ -741,7 +747,7 @@ fun VpnScreen(
                             }
                             scope.launch {
                                 checkingGeo = true
-                                val socks = if (vpnStats.status.isConnected) 1821 else null
+                                val socks = if (TunnelStatus.isProxyMode) CoreConfig.proxyListenPort(context) else null
                                 geoInfo = GeoLookup.lookup(socks)
                                 checkingGeo = false
                             }
@@ -782,7 +788,7 @@ fun VpnScreen(
             CyberTrafficHopHud(
                 isConnected = vpnStats.status.isConnected,
                 carrierName = vm.state.collectAsState().value.ispInfo.ifBlank { "Carrier" },
-                exitLocation = vpnStats.country?.let { IpFormatter.flag(it) + " " + it } ?: "🇩🇪 Germany",
+                exitLocation = vpnStats.country?.let { IpFormatter.flag(it) + " " + it } ?: "🌐 ${s.autoCountry}",
                 onClick = { showLivePathDialog = true },
                 modifier = Modifier.fillMaxWidth()
             )
@@ -888,7 +894,11 @@ fun VpnScreen(
                             Column {
                                 Text(s.exitLocation, color = TextPrimaryC, fontFamily = displayFamily(lang), fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                 val currentRegion = if (selectedTransport == "tor") torRegion else psiphonRegion
-                                val regionName = if (currentRegion == "auto") s.autoCountry else PsiphonRegions.label(currentRegion)
+                                val regionName = when {
+                                    currentRegion == "auto" -> s.autoCountry
+                                    selectedTransport == "tor" -> TorRegions.label(currentRegion)
+                                    else -> PsiphonRegions.label(currentRegion)
+                                }
                                 Text(regionName, color = BlueC, fontFamily = if (fa) Vazirmatn else ShareTechMono, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                             }
                         }
@@ -915,7 +925,7 @@ fun VpnScreen(
                             }
                             Spacer(Modifier.width(10.dp))
                             Column {
-                                Text(s.smartSplit, color = TextPrimaryC, fontFamily = displayFamily(lang), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                Text(s.vpnBypassIr, color = TextPrimaryC, fontFamily = displayFamily(lang), fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                 Text(s.domesticBypassDescShort, color = TextMutedC, fontFamily = Vazirmatn, fontSize = 10.sp, lineHeight = 13.sp)
                             }
                         }
@@ -1775,10 +1785,21 @@ fun VpnScreen(
 
                     HorizontalDivider(color = BorderC, thickness = 0.5.dp)
 
-                    // Per-App Routing (Split Tunneling)
+                    // Per-App Routing (Split Tunneling) — refresh when returning from SplitTunnelScreen
                     val splitSettings = remember { SplitTunnelSettings(context) }
-                    val currentSplitMode = splitSettings.mode()
-                    val currentSplitCount = splitSettings.packages().size
+                    val lifecycleOwner = LocalLifecycleOwner.current
+                    var splitRefreshTick by remember { mutableIntStateOf(0) }
+                    DisposableEffect(lifecycleOwner) {
+                        val observer = LifecycleEventObserver { _, event ->
+                            if (event == Lifecycle.Event.ON_RESUME) {
+                                splitRefreshTick++
+                            }
+                        }
+                        lifecycleOwner.lifecycle.addObserver(observer)
+                        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+                    }
+                    val currentSplitMode = remember(splitRefreshTick) { splitSettings.mode() }
+                    val currentSplitCount = remember(splitRefreshTick) { splitSettings.packages().size }
                     val splitPillText = when (currentSplitMode) {
                         SplitTunnelSettings.Mode.ALL -> null
                         SplitTunnelSettings.Mode.INCLUDE -> "$currentSplitCount"

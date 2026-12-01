@@ -3424,6 +3424,8 @@ open class GuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunne
             ?.takeIf { it >= 0 }
         val start = when {
             !auto -> 0
+            chainMemory in ladder.indices -> chainMemory
+            plainHint != null -> plainHint
             else -> 0
         }
 
@@ -3556,6 +3558,7 @@ open class GuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunne
                     Thread({
                         try {
                             isWomActive = true
+                            TunnelStatus.isWomActive = true
                             val listener = NativeEngineListener {
                                 ConnectionLog.record("Chain: WOM leg ready on port ${CoreConfig.CHAIN_SOCKS_PORT}")
                             }
@@ -3580,6 +3583,7 @@ open class GuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunne
                             }
                         } finally {
                             isWomActive = false
+                            TunnelStatus.isWomActive = false
                         }
                     }, "chain-outer-$protocol").start()
                 } else {
@@ -4158,6 +4162,7 @@ open class GuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunne
                     val host = CoreConfig.proxyBindHost(this@GuardVpnService)
                     if (currentProtocol.lowercase() in listOf("wom", "wg-over-masque")) {
                         isWomActive = true
+                        TunnelStatus.isWomActive = true
                         val bridgeConfig = CoreConfig.toBridgeConfig(
                             this@GuardVpnService,
                             "wom",
@@ -4262,6 +4267,7 @@ open class GuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunne
 
                 if (isWom) {
                     isWomActive = true
+                    TunnelStatus.isWomActive = true
                     bridgeConfig = CoreConfig.toBridgeConfig(
                         this@GuardVpnService,
                         "wom",
@@ -4371,6 +4377,7 @@ open class GuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunne
                     NativeAetherBridge.cancelPrepare()
                     NativeAetherBridge.stop()
                     isWomActive = false
+                    TunnelStatus.isWomActive = false
                 }
                 val isCancelled = stopRequested.get() ||
                     userInitiatedStop.get() ||
@@ -4403,6 +4410,7 @@ open class GuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunne
                     NativeAetherBridge.stop()
                     NativeAetherBridge.cancelPrepare()
                     isWomActive = false
+                    TunnelStatus.isWomActive = false
                 }
                 NativeCore.detach()
                 runCatching { android.system.Os.unsetenv("AETHER_ENROLL_ADDRESS") }
@@ -4423,6 +4431,7 @@ open class GuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunne
                 runCatching { android.system.Os.unsetenv("AETHER_WG_MTU") }
                 stopProvisioningShard()
                 vpnModeActive.set(false)
+                TunnelStatus.isWomActive = false
                 TunnelStatus.isNativeTunMode = false
                 // Cleared for the SOCKS branch above, which is the only thing that
                 // sets it on this path. Left set, the UI would keep reporting an
@@ -4543,6 +4552,7 @@ open class GuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunne
             isWomActive = false
         }
         closePendingTunnel()
+        TunnelStatus.isWomActive = false
         TunnelStatus.isNativeTunMode = false
         // Unconditional, like isNativeTunMode above: this flag is what keeps
         // isActive() true, so leaving it set after a teardown would make the UI

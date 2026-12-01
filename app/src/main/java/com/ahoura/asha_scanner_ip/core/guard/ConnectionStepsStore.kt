@@ -3,6 +3,7 @@ package com.ahoura.asha_scanner_ip.core.guard
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import org.json.JSONObject
 
 enum class ConnectionPhase {
@@ -47,16 +48,16 @@ object ConnectionStepsStore {
         phase: ConnectionPhase,
         progressPercent: Int = 0,
         detail: String = "",
-        outerLabel: String = mutableStatus.value.outerLabel,
+        outerLabel: String? = null,
     ) {
-        val current = mutableStatus.value
-        mutableStatus.value = ConnectionStepsStatus(
-            phase = phase,
-            progressPercent = progressPercent.coerceIn(0, 100),
-            detail = detail,
-            outerLabel = outerLabel,
-            steps = current.steps,
-        )
+        mutableStatus.update { current ->
+            current.copy(
+                phase = phase,
+                progressPercent = progressPercent.coerceIn(0, 100),
+                detail = detail,
+                outerLabel = outerLabel ?: current.outerLabel,
+            )
+        }
         if (detail.isNotBlank() && !detail.equals("null", ignoreCase = true)) note(detail)
         if (phase == ConnectionPhase.CONNECTED) finish(StepState.DONE)
         if (phase == ConnectionPhase.FAILED) finish(StepState.FAILED)
@@ -65,16 +66,21 @@ object ConnectionStepsStore {
     fun pulse(text: String) {
         val clean = text.trim().take(180)
         if (clean.isEmpty() || clean.equals("null", ignoreCase = true)) return
-        val current = mutableStatus.value
-        val steps = current.steps.toMutableList()
-        val last = steps.lastOrNull()
-        if (last != null && last.state == StepState.RUNNING && last.text.startsWith("Scan ")) {
-            if (last.text == clean) return
-            steps[steps.lastIndex] = last.copy(text = clean)
-            mutableStatus.value = current.copy(steps = steps)
-            return
+        var handled = false
+        mutableStatus.update { current ->
+            val steps = current.steps.toMutableList()
+            val last = steps.lastOrNull()
+            if (last != null && last.state == StepState.RUNNING && last.text.startsWith("Scan ")) {
+                handled = true
+                if (last.text == clean) return@update current
+                steps[steps.lastIndex] = last.copy(text = clean)
+                current.copy(steps = steps)
+            } else {
+                handled = false
+                current
+            }
         }
-        note(clean)
+        if (!handled) note(clean)
     }
 
     fun scan(text: String, outcome: String) {
@@ -85,33 +91,35 @@ object ConnectionStepsStore {
             "accepted" -> StepState.DONE
             else -> StepState.FAILED
         }
-        val current = mutableStatus.value
-        val steps = current.steps.toMutableList()
-        val last = steps.lastOrNull()
-        if (last != null && last.state == StepState.RUNNING && last.text.startsWith("Scan ")) {
-            steps[steps.lastIndex] = ConnectionStep(clean, state)
-            mutableStatus.value = current.copy(steps = steps)
-            return
+        mutableStatus.update { current ->
+            val steps = current.steps.toMutableList()
+            val last = steps.lastOrNull()
+            if (last != null && last.state == StepState.RUNNING && last.text.startsWith("Scan ")) {
+                steps[steps.lastIndex] = ConnectionStep(clean, state)
+                current.copy(steps = steps)
+            } else {
+                if (last != null && last.state == StepState.RUNNING) {
+                    steps[steps.lastIndex] = last.copy(state = StepState.DONE)
+                }
+                steps += ConnectionStep(clean, state)
+                current.copy(steps = steps.takeLast(32))
+            }
         }
-        if (last != null && last.state == StepState.RUNNING) {
-            steps[steps.lastIndex] = last.copy(state = StepState.DONE)
-        }
-        steps += ConnectionStep(clean, state)
-        mutableStatus.value = current.copy(steps = steps.takeLast(32))
     }
 
     fun note(text: String, state: StepState = StepState.RUNNING) {
         val clean = text.trim().take(180)
         if (clean.isEmpty() || clean.equals("null", ignoreCase = true)) return
-        val current = mutableStatus.value
-        val steps = current.steps.toMutableList()
-        val last = steps.lastOrNull()
-        if (last != null && last.text == clean) return
-        if (last != null && last.state == StepState.RUNNING) {
-            steps[steps.lastIndex] = last.copy(state = StepState.DONE)
+        mutableStatus.update { current ->
+            val steps = current.steps.toMutableList()
+            val last = steps.lastOrNull()
+            if (last != null && last.text == clean) return@update current
+            if (last != null && last.state == StepState.RUNNING) {
+                steps[steps.lastIndex] = last.copy(state = StepState.DONE)
+            }
+            steps += ConnectionStep(clean, state)
+            current.copy(steps = steps.takeLast(32))
         }
-        steps += ConnectionStep(clean, state)
-        mutableStatus.value = current.copy(steps = steps.takeLast(32))
     }
 
     fun note(text: String, failed: Boolean) {
@@ -119,26 +127,26 @@ object ConnectionStepsStore {
     }
 
     fun failLast(errorText: String? = null) {
-        val current = mutableStatus.value
-        val steps = current.steps.toMutableList()
-        val last = steps.lastOrNull()
-        if (last != null) {
+        mutableStatus.update { current ->
+            val steps = current.steps.toMutableList()
+            val last = steps.lastOrNull() ?: return@update current
             steps[steps.lastIndex] = if (!errorText.isNullOrBlank()) {
                 ConnectionStep(errorText.trim().take(180), StepState.FAILED)
             } else {
                 last.copy(state = StepState.FAILED)
             }
-            mutableStatus.value = current.copy(steps = steps)
+            current.copy(steps = steps)
         }
     }
 
     private fun finish(state: StepState) {
-        val current = mutableStatus.value
-        val last = current.steps.lastOrNull() ?: return
-        if (last.state != StepState.RUNNING) return
-        val steps = current.steps.toMutableList()
-        steps[steps.lastIndex] = last.copy(state = state)
-        mutableStatus.value = current.copy(steps = steps)
+        mutableStatus.update { current ->
+            val last = current.steps.lastOrNull() ?: return@update current
+            if (last.state != StepState.RUNNING) return@update current
+            val steps = current.steps.toMutableList()
+            steps[steps.lastIndex] = last.copy(state = state)
+            current.copy(steps = steps)
+        }
     }
 
     fun reset() {

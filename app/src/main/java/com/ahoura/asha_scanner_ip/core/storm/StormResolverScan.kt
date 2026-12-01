@@ -116,9 +116,9 @@ object StormResolverScan {
         encryptionMethod: Int,
         engine: String,
     ): String = buildString {
-        appendLine("DOMAINS = [\"${domain.trim().trimEnd('.')}\"]")
+        appendLine("DOMAINS = [\"${escapeTomlString(domain.trim().trimEnd('.'))}\"]")
         appendLine("DATA_ENCRYPTION_METHOD = $encryptionMethod")
-        appendLine("ENCRYPTION_KEY = \"${encryptionKey.trim()}\"")
+        appendLine("ENCRYPTION_KEY = \"${escapeTomlString(encryptionKey.trim())}\"")
         appendLine("PROTOCOL_TYPE = \"udp\"")
         appendLine("LISTEN_IP = \"127.0.0.1\"")
         appendLine("LISTEN_PORT = 0")
@@ -223,10 +223,11 @@ object StormResolverScan {
 
     class ScanHandle internal constructor(
         private val cancelled: AtomicBoolean,
+        private val workerThreads: List<Thread>,
         private val processes: () -> List<Process>,
     ) {
-        /** True while at least one chunk process is still scanning. */
-        fun isAlive(): Boolean = !cancelled.get() && processes().any { it.isAlive }
+        /** True while at least one chunk worker or process is still scanning. */
+        fun isAlive(): Boolean = !cancelled.get() && (workerThreads.any { it.isAlive } || processes().any { it.isAlive })
 
         /** Stops every running scan process; safe to call from any thread. */
         fun cancel() {
@@ -304,7 +305,8 @@ object StormResolverScan {
         thread(name = "wdscan-watchdog", isDaemon = true) {
             val deadline = System.currentTimeMillis() + CHUNK_TIMEOUT_MS
             while (System.currentTimeMillis() < deadline) {
-                if (cancelled.get() || spawned.isEmpty()) break
+                val anyAlive = threads.any { it.isAlive } || spawned.isNotEmpty()
+                if (cancelled.get() || !anyAlive) break
                 try {
                     Thread.sleep(1_000)
                 } catch (_: InterruptedException) {
@@ -318,6 +320,6 @@ object StormResolverScan {
             }
         }
 
-        return ScanHandle(cancelled) { spawned.toList() }
+        return ScanHandle(cancelled, threads) { spawned.toList() }
     }
 }

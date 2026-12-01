@@ -9,5 +9,7 @@ local.properties
 build/
 .DS_Store
 *.jks
+*.keystore
+keystore_base64.txt
 .zcodeignore
 .kotlin/
