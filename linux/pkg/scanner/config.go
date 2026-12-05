@@ -1,6 +1,7 @@
 package scanner
 
 import (
+	"strconv"
 	"strings"
 	"time"
 
@@ -20,12 +21,12 @@ const (
 type ScanTier string
 
 const (
-	TierTurbo     ScanTier = "turbo"
-	TierBalanced  ScanTier = "balanced"
-	TierThorough  ScanTier = "thorough"
-	TierStealth   ScanTier = "stealth"
-	TierIronclad  ScanTier = "ironclad"
-	TierCustom    ScanTier = "custom"
+	TierTurbo    ScanTier = "turbo"
+	TierBalanced ScanTier = "balanced"
+	TierThorough ScanTier = "thorough"
+	TierStealth  ScanTier = "stealth"
+	TierIronclad ScanTier = "ironclad"
+	TierCustom   ScanTier = "custom"
 )
 
 // AntiDpiConfig configures TCP and TLS packet fragmentation.
@@ -48,24 +49,24 @@ func DefaultAntiDpiConfig() AntiDpiConfig {
 
 // ScanConfig holds all tunable parameters for an execution run.
 type ScanConfig struct {
-	Tier              ScanTier      `json:"tier"`
-	Count             int           `json:"count"`
-	Concurrency       int           `json:"concurrency"`
-	Timeout           time.Duration `json:"timeout"`
-	Tries             int           `json:"tries"`
-	Ports             []int         `json:"ports"`
-	Mode              ProbeMode     `json:"mode"`
-	Top               int           `json:"top"`
-	StabilityCount    int           `json:"stabilityCount"`
-	SpeedTest         bool          `json:"speedTest"`
-	SmartStop         bool          `json:"smartStop"`
-	Gentle            bool          `json:"gentle"`
-	FallbackToDomains bool          `json:"fallbackToDomains"`
-	SNIOverride       string        `json:"sniOverride"`
-	AntiDpi           AntiDpiConfig `json:"antiDpi"`
-	ExplicitIPs       []string      `json:"explicitIps"`
-	CustomV4Ranges    []string      `json:"customV4Ranges"`
-	FallbackDomains   []string      `json:"fallbackDomains"`
+	Tier              ScanTier            `json:"tier"`
+	Count             int                 `json:"count"`
+	Concurrency       int                 `json:"concurrency"`
+	Timeout           time.Duration       `json:"timeout"`
+	Tries             int                 `json:"tries"`
+	Ports             []int               `json:"ports"`
+	Mode              ProbeMode           `json:"mode"`
+	Top               int                 `json:"top"`
+	StabilityCount    int                 `json:"stabilityCount"`
+	SpeedTest         bool                `json:"speedTest"`
+	SmartStop         bool                `json:"smartStop"`
+	Gentle            bool                `json:"gentle"`
+	FallbackToDomains bool                `json:"fallbackToDomains"`
+	SNIOverride       string              `json:"sniOverride"`
+	AntiDpi           AntiDpiConfig       `json:"antiDpi"`
+	ExplicitIPs       []string            `json:"explicitIps"`
+	CustomV4Ranges    []string            `json:"customV4Ranges"`
+	FallbackDomains   []string            `json:"fallbackDomains"`
 	Proxy             *parser.ProxyConfig `json:"proxy,omitempty"`
 }
 
@@ -173,9 +174,9 @@ func (r *ScanResult) ThroughputMbps() float64 {
 // Endpoint returns the formatted IP:Port string.
 func (r *ScanResult) Endpoint() string {
 	if strings.Contains(r.IP, ":") && !strings.HasPrefix(r.IP, "[") {
-		return "[" + r.IP + "]:" + string(rune(r.Port))
+		return "[" + r.IP + "]:" + strconv.Itoa(r.Port)
 	}
-	return r.IP + ":" + string(rune(r.Port))
+	return r.IP + ":" + strconv.Itoa(r.Port)
 }
 
 // ScanPhase tracks the engine lifecycle.

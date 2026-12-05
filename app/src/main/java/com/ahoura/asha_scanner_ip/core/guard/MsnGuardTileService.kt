@@ -39,8 +39,13 @@ class GuardTileService : TileService() {
 
     private fun updateTile() {
         val tile = qsTile ?: return
-        val isConnected = TunnelStatus.isActive()
-        val state = if (isConnected) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
+        val isConnected = TunnelStatus.isActive() || com.ahoura.asha_scanner_ip.core.vpn.VpnManager.stats.value.status == com.ahoura.asha_scanner_ip.core.vpn.VpnStatus.CONNECTED
+        val isConnecting = com.ahoura.asha_scanner_ip.core.vpn.VpnManager.stats.value.status == com.ahoura.asha_scanner_ip.core.vpn.VpnStatus.CONNECTING
+        val state = when {
+            isConnected -> Tile.STATE_ACTIVE
+            isConnecting -> Tile.STATE_ACTIVE
+            else -> Tile.STATE_INACTIVE
+        }
 
         tile.state = state
         tile.icon = Icon.createWithResource(
@@ -49,7 +54,11 @@ class GuardTileService : TileService() {
         )
         tile.label = getString(R.string.vpn_tile_label)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            tile.subtitle = if (isConnected) getString(R.string.vpn_connected) else getString(R.string.vpn_disconnected)
+            tile.subtitle = when {
+                isConnected -> getString(R.string.vpn_connected)
+                isConnecting -> getString(R.string.vpn_connecting)
+                else -> getString(R.string.vpn_disconnected)
+            }
         }
         tile.updateTile()
     }
@@ -62,11 +71,11 @@ class GuardTileService : TileService() {
      */
     private fun toggleConnection(): Boolean {
         val tile = qsTile ?: return false
-        val isConnected = TunnelStatus.isActive()
+        val isConnected = TunnelStatus.isActive() || com.ahoura.asha_scanner_ip.core.vpn.VpnManager.stats.value.status == com.ahoura.asha_scanner_ip.core.vpn.VpnStatus.CONNECTED
 
         if (isConnected) {
-            // Disconnect
-            startService(Intent(this, com.ahoura.asha_scanner_ip.core.vpn.AshaVpnService::class.java).setAction(GuardVpnService.ACTION_DISCONNECT))
+            // Disconnect cleanly via VpnManager
+            runCatching { com.ahoura.asha_scanner_ip.core.vpn.VpnManager.stop(this) }
             tile.state = Tile.STATE_INACTIVE
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 tile.subtitle = getString(R.string.vpn_disconnected)
@@ -82,13 +91,17 @@ class GuardTileService : TileService() {
             if (CoreConfig.proxyOnly(this)) null else VpnService.prepare(this)
         if (permissionIntent == null) {
             // Already have permission
-            val config = configJson()
-            ContextCompat.startForegroundService(
-                this,
-                Intent(this, com.ahoura.asha_scanner_ip.core.vpn.AshaVpnService::class.java)
-                    .setAction(GuardVpnService.ACTION_CONNECT)
-                    .putExtra(GuardVpnService.EXTRA_CONFIG, config)
-            )
+            val prefs = getSharedPreferences("settings", MODE_PRIVATE)
+            val transport = prefs.getString("default_protocol", "masque") ?: "masque"
+            val cleanIp = prefs.getString("clean_ip", null)
+            val intent = Intent(this, com.ahoura.asha_scanner_ip.core.vpn.AshaVpnService::class.java).apply {
+                action = com.ahoura.asha_scanner_ip.core.vpn.AshaVpnService.ACTION_START
+                putExtra(com.ahoura.asha_scanner_ip.core.vpn.AshaVpnService.EXTRA_TRANSPORT, transport)
+                if (!cleanIp.isNullOrBlank()) {
+                    putExtra(com.ahoura.asha_scanner_ip.core.vpn.AshaVpnService.EXTRA_CLEAN_IP, cleanIp)
+                }
+            }
+            runCatching { ContextCompat.startForegroundService(this, intent) }
             tile.state = Tile.STATE_ACTIVE
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 tile.subtitle = getString(R.string.vpn_connecting)

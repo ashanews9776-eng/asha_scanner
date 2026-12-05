@@ -13,14 +13,10 @@ android {
         applicationId = "com.ahoura.asha_scanner_ip"
         minSdk = 26
         targetSdk = 37
-        versionCode = 20
-        versionName = "0.8.9"
+        versionCode = 22
+        versionName = "0.9.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-
-        ndk {
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
-        }
     }
 
     splits {
@@ -103,6 +99,7 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.lottie.compose)
+    implementation(libs.zxing.core)
     testImplementation(libs.junit)
     testImplementation(libs.org.json)
     androidTestImplementation(platform(libs.androidx.compose.bom))

@@ -19,6 +19,13 @@ func SetGnomeProxy(socksPort int, httpPort int) error {
 		_ = exec.Command("gsettings", "set", "org.gnome.system.proxy.http", "port", fmt.Sprintf("%d", httpPort)).Run()
 		_ = exec.Command("gsettings", "set", "org.gnome.system.proxy.https", "host", "127.0.0.1").Run()
 		_ = exec.Command("gsettings", "set", "org.gnome.system.proxy.https", "port", fmt.Sprintf("%d", httpPort)).Run()
+	} else {
+		// No HTTP inbound on this backend: clear any HTTP/HTTPS proxy a
+		// previous session left behind, or browsers keep using a dead port.
+		for _, schema := range []string{"org.gnome.system.proxy.http", "org.gnome.system.proxy.https"} {
+			_ = exec.Command("gsettings", "set", schema, "host", "").Run()
+			_ = exec.Command("gsettings", "set", schema, "port", "0").Run()
+		}
 	}
 
 	return exec.Command("gsettings", "set", "org.gnome.system.proxy", "mode", "manual").Run()

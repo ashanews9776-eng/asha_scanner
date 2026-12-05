@@ -3,6 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="asha-token" content="__ASHA_SESSION_TOKEN__">
 <title>🛡️ Asha Scanner — Linux Desktop</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -836,6 +837,11 @@
 </nav>
 
 <script>
+const ASHA_TOKEN = document.querySelector('meta[name="asha-token"]')?.getAttribute('content') || '';
+function apiFetch(url, options = {}) {
+  const headers = Object.assign({}, options.headers || {}, { 'X-Asha-Token': ASHA_TOKEN });
+  return fetch(url, Object.assign({}, options, { headers }));
+}
 let currentLang = 'fa';
 
 // ── Donation wallets (tap = copy) ──────────────────────────────────────────
@@ -919,7 +925,7 @@ function toggleVpn() {
     // Cancel: works both for a live tunnel and for a connect in progress.
     connectingNow = false;
     vpnConnected = false;
-    fetch('/api/vpn/disconnect', {method:'POST'}).then(() => {
+    apiFetch('/api/vpn/disconnect', {method:'POST'}).then(() => {
       reactor.className = 'arc-reactor';
       txt.innerText = 'DISCONNECTED';
       txt.className = 'status-text';
@@ -939,7 +945,7 @@ function toggleVpn() {
       killSwitch: document.getElementById('toggle-killswitch').checked
     };
 
-    fetch('/api/vpn/connect', {
+    apiFetch('/api/vpn/connect', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify(payload)
@@ -974,7 +980,7 @@ function updateHops(connected) {
 
 // Telemetry Polling & Oscilloscope + live connection state
 function pollTelemetry() {
-  fetch('/api/vpn/status').then(r => r.json()).then(data => {
+  apiFetch('/api/vpn/status').then(r => r.json()).then(data => {
     const reactor = document.getElementById('arc-reactor');
     const txt = document.getElementById('status-text');
     if (!reactor || !txt) return;
@@ -991,9 +997,13 @@ function pollTelemetry() {
       reactor.className = 'arc-reactor';
       txt.innerText = 'ERROR: ' + (data.message || 'FAILED');
       txt.className = 'status-text error';
-    } else if (data.status === 'CONNECTING' && connectingNow && data.message) {
-      // Live progress detail (Establishing tunnel… / routing…).
-      txt.innerText = 'CONNECTING — ' + data.message;
+    } else if (data.status === 'CONNECTING' && connectingNow) {
+      // Live progress detail: manager message + the core's own last log line.
+      let detail = data.message || 'Initializing…';
+      if (data.coreLog) detail += '  [' + data.coreLog + ']';
+      txt.innerText = 'CONNECTING — ' + detail;
+      txt.className = 'status-text connecting';
+      reactor.className = 'arc-reactor connecting';
     }
 
     if (data.status === 'CONNECTED') {
@@ -1082,7 +1092,7 @@ drawRadar();
 // Radar Toggle
 function toggleRadar() {
   if (isScanning) {
-    fetch('/api/scan/stop', {method:'POST'}).then(() => {
+    apiFetch('/api/scan/stop', {method:'POST'}).then(() => {
       isScanning = false;
       document.getElementById('radar-btn-txt').innerText = 'شروع اسکن رادار';
       document.getElementById('btn-radar').className = 'btn-primary';
@@ -1100,7 +1110,7 @@ function toggleRadar() {
     proxyLink: document.getElementById('scan-proxy').value.trim()
   };
 
-  fetch('/api/scan/start', {
+  apiFetch('/api/scan/start', {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
     body: JSON.stringify(payload)
@@ -1113,7 +1123,7 @@ function toggleRadar() {
 }
 
 function pollScanStatus() {
-  fetch('/api/scan/status').then(r => r.json()).then(data => {
+  apiFetch('/api/scan/status').then(r => r.json()).then(data => {
     isScanning = data.isScanning;
     if (!isScanning) {
       document.getElementById('radar-btn-txt').innerText = 'شروع اسکن رادار';
@@ -1160,7 +1170,7 @@ function connectWithCleanIp(ip) {
   reactor.className = 'arc-reactor connecting';
   txt.innerText = 'CONNECTING TO ' + ip + '...';
 
-  fetch('/api/vpn/connect', {
+  apiFetch('/api/vpn/connect', {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({
@@ -1197,7 +1207,23 @@ function setCount(c) {
 }
 
 function exportData(format) {
-  window.open('/api/export?format=' + format, '_blank');
+  apiFetch('/api/export?format=' + encodeURIComponent(format))
+    .then(r => {
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.text();
+    })
+    .then(text => {
+      const ext = format === 'csv' ? 'csv' : (format === 'json' ? 'json' : 'txt');
+      const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'asha-results.' + ext;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    });
 }
 
 // DNS Testing
@@ -1205,7 +1231,7 @@ function testDns() {
   const container = document.getElementById('dns-container');
   container.innerHTML = '<div style="color:var(--text-muted); padding:20px; text-align:center; grid-column:span 2;">در حال ارسال کوئری و اندازه‌گیری تاخیر تمام رزالورها...</div>';
 
-  fetch('/api/dns/test').then(r => r.json()).then(data => {
+  apiFetch('/api/dns/test').then(r => r.json()).then(data => {
     let html = '';
     data.forEach(d => {
       html += '<div class="dns-card">' +
@@ -1224,7 +1250,7 @@ function testDns() {
 }
 
 function applyDns(ip) {
-  fetch('/api/dns/apply', {
+  apiFetch('/api/dns/apply', {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({ip: ip})

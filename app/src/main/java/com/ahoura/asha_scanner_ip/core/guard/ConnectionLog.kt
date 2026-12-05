@@ -13,6 +13,9 @@ object ConnectionLog {
     private var sink: File? = null
 
     private val stamp = SimpleDateFormat("HH:mm:ss", Locale.US)
+    private val ioExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "conn-log-io").apply { isDaemon = true }
+    }
 
     private val NOISE = listOf(
         "\"message\":\"updated server ",
@@ -28,15 +31,17 @@ object ConnectionLog {
     @Synchronized
     fun bind(file: File, versionStamp: String = "") {
         sink = file
-        val stampFile = File(file.parentFile, file.name + ".v")
-        val previous = runCatching { stampFile.readText().trim() }.getOrDefault("")
-        val stale = versionStamp.isNotEmpty() && previous != versionStamp
-        if (stale || (file.exists() && file.length() > MAX_FILE_BYTES)) {
-            file.delete()
-            entries.clear()
-        }
-        if (versionStamp.isNotEmpty() && previous != versionStamp) {
-            runCatching { stampFile.writeText(versionStamp) }
+        ioExecutor.execute {
+            val stampFile = File(file.parentFile, file.name + ".v")
+            val previous = runCatching { stampFile.readText().trim() }.getOrDefault("")
+            val stale = versionStamp.isNotEmpty() && previous != versionStamp
+            if (stale || (file.exists() && file.length() > MAX_FILE_BYTES)) {
+                file.delete()
+                synchronized(this@ConnectionLog) { entries.clear() }
+            }
+            if (versionStamp.isNotEmpty() && previous != versionStamp) {
+                runCatching { stampFile.writeText(versionStamp) }
+            }
         }
     }
 
@@ -47,7 +52,17 @@ object ConnectionLog {
         android.util.Log.i("ConnectionLog", line)
         if (entries.size == MAX_ENTRIES) entries.removeFirst()
         entries.addLast(line)
-        runCatching { sink?.appendText(line + "\n") }
+        val target = sink
+        if (target != null) {
+            ioExecutor.execute {
+                runCatching {
+                    // Bounded during a session too, not only at bind(): a long
+                    // session would otherwise grow the file without limit.
+                    if (target.length() > MAX_FILE_BYTES) target.writeText("")
+                    target.appendText(line + "\n")
+                }
+            }
+        }
     }
 
     @Synchronized
@@ -56,6 +71,11 @@ object ConnectionLog {
     @Synchronized
     fun clear() {
         entries.clear()
-        runCatching { sink?.writeText("") }
+        val target = sink
+        if (target != null) {
+            ioExecutor.execute {
+                runCatching { target.writeText("") }
+            }
+        }
     }
 }

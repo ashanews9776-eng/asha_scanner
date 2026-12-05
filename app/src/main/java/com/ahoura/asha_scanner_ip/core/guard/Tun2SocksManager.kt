@@ -81,6 +81,53 @@ object Tun2SocksManager {
     @Volatile
     private var lastThread: Thread? = null
 
+    /**
+     * Monotonic session generation bumped on every [start] and [stop].
+     *
+     * Guards against the startup/stop race where [stop] calls
+     * `terminateTun2Socks()` (`g_terminate: 0 -> 1`) before the newly spawned
+     * thread enters native `runTun2Socks()` (which immediately resets
+     * `g_terminate: 1 -> 0` before entering `BReactor_Exec`). If the generation
+     * changed before entering native code, the thread closes its dup'd fd and
+     * exits without ever starting the event loop.
+     */
+    private val sessionGen = java.util.concurrent.atomic.AtomicLong(0L)
+
+    /** Testable wait loop that repeatedly signals termination while [previous] unwinds. */
+    internal fun awaitPreviousExit(
+        previous: Thread?,
+        graceMs: Long = NATIVE_EXIT_GRACE_MS,
+        stepMs: Long = 300L,
+        signalTerminate: () -> Unit = {
+            if (Tun2SocksJniLoader.isLoaded) {
+                runCatching { Tun2SocksJniLoader.terminateTun2Socks() }
+            }
+        },
+    ): Boolean {
+        if (previous == null || !previous.isAlive) return true
+        val deadline = System.currentTimeMillis() + graceMs
+        while (previous.isAlive && System.currentTimeMillis() < deadline) {
+            signalTerminate()
+            val remaining = (deadline - System.currentTimeMillis()).coerceAtLeast(1L)
+            try {
+                previous.join(minOf(stepMs, remaining))
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return !previous.isAlive
+            }
+        }
+        if (previous.isAlive) {
+            signalTerminate()
+            runCatching { previous.interrupt() }
+            try {
+                previous.join(250L)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+        }
+        return !previous.isAlive
+    }
+
     @Volatile
     var lastError: String = ""
         private set
@@ -164,23 +211,12 @@ object Tun2SocksManager {
         }
         val previous = lastThread
         if (previous != null && previous.isAlive) {
-            try {
-                previous.join(2500L)
-            } catch (e: InterruptedException) {
-                Thread.currentThread().interrupt()
-            }
-            if (previous.isAlive) {
-                runCatching { previous.interrupt() }
-                try {
-                    previous.join(1000L)
-                } catch (_: InterruptedException) {}
-                if (previous.isAlive) {
-                    lastError = "Previous tun2socks instance is still shutting down (please retry in 2 seconds)"
-                    ConnectionLog.record(
-                        "tun2socks: previous native instance still shutting down; refusing to start a second one"
-                    )
-                    return false
-                }
+            if (!awaitPreviousExit(previous)) {
+                lastError = "Previous tun2socks instance is still shutting down (please retry in 2 seconds)"
+                ConnectionLog.record(
+                    "tun2socks: previous native instance still shutting down after ${NATIVE_EXIT_GRACE_MS}ms; refusing to start a second one"
+                )
+                return false
             }
         }
         lastThread = null
@@ -193,14 +229,6 @@ object Tun2SocksManager {
         val socksServerAddress = "127.0.0.1:$socksProxyPort"
         val udpgwServerAddress = "127.0.0.1:$UDPGW_SERVER_PORT"
         val address = privateAddress
-
-        val duplicated = try {
-            tunFd.dup()
-        } catch (e: IOException) {
-            lastError = "Failed to duplicate TUN file descriptor: ${e.message}"
-            ConnectionLog.record("tun2socks: could not dup tun fd: ${e.message}")
-            return false
-        }
 
         try {
             Tun2SocksJniLoader.initializeLogger(
@@ -217,10 +245,26 @@ object Tun2SocksManager {
             return false
         }
 
+        val duplicated = try {
+            tunFd.dup()
+        } catch (e: IOException) {
+            lastError = "Failed to duplicate TUN file descriptor: ${e.message}"
+            ConnectionLog.record("tun2socks: could not dup tun fd: ${e.message}")
+            return false
+        }
+
+        val myGen = sessionGen.incrementAndGet()
         val thread = Thread({
+            var detached = false
             try {
+                if (sessionGen.get() != myGen) {
+                    ConnectionLog.record("tun2socks start cancelled before entering native loop")
+                    return@Thread
+                }
+                val rawFd = duplicated.detachFd()
+                detached = true
                 Tun2SocksJniLoader.runTun2Socks(
-                    duplicated.detachFd(),
+                    rawFd,
                     mtu,
                     address.router,
                     VPN_INTERFACE_IPV4_NETMASK,
@@ -234,13 +278,18 @@ object Tun2SocksManager {
                 lastError = e.message.orEmpty()
                 ConnectionLog.record("tun2socks crashed: ${e.message}")
             } finally {
+                if (!detached) {
+                    runCatching { duplicated.close() }
+                }
                 ConnectionLog.record("tun2socks exited")
-                tun2SocksThread = null
+                if (sessionGen.get() == myGen) {
+                    tun2SocksThread = null
+                }
             }
         }, "tun2socks")
-        thread.start()
         tun2SocksThread = thread
         lastThread = thread
+        thread.start()
         ConnectionLog.record("tun2socks started → SOCKS $socksServerAddress, udpgw $udpgwServerAddress")
         return true
     }
@@ -260,8 +309,11 @@ object Tun2SocksManager {
      */
     @Synchronized
     fun stop() {
-        if (tun2SocksThread == null) return
+        val hadThread = tun2SocksThread != null
+        val previousAlive = lastThread?.isAlive == true
+        sessionGen.incrementAndGet()
         tun2SocksThread = null
+        if (!hadThread && !previousAlive) return
         if (Tun2SocksJniLoader.isLoaded) {
             try {
                 Tun2SocksJniLoader.terminateTun2Socks()

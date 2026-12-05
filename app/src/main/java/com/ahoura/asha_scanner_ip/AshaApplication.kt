@@ -42,6 +42,18 @@ class AshaApplication : Application() {
             Log.e("AshaApp", "Failed to init VpnManager on app launch", it)
         }
 
+        // Persist the (redacted) connection log across restarts, and register
+        // the periodic SHARD node-list refresh. Both were documented as wired
+        // from MainActivity but were never called: the log lived only in
+        // memory and the background refresh had never run on any device.
+        runCatching {
+            com.ahoura.asha_scanner_ip.core.guard.ConnectionLog.bind(
+                File(filesDir, "connection-log.txt"),
+                BuildConfig.VERSION_NAME,
+            )
+        }
+        runCatching { com.ahoura.asha_scanner_ip.core.guard.ShardRefreshJob.schedule(this) }
+
         // Surface the previous run's crash report in the VPN error card — the
         // only channel a release build has to tell us why connect crashed.
         runCatching {

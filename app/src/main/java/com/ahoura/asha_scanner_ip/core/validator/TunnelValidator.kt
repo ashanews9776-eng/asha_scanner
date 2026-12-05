@@ -69,23 +69,34 @@ class TunnelValidator(
     ): ScanResult {
         val connectTo = (cfg.timeoutMs / 2).toInt().coerceIn(1500, 8000)
         val sni = proxy.effectiveSni()
-        var socket: Socket? = null
-        var ssl: SSLSocket? = null
+        val isNonTls = proxy.security.equals("none", ignoreCase = true)
+        var plainSocket: Socket? = null
+        var sslSocket: SSLSocket? = null
         try {
-            socket = Tls.dial(result.ip, result.port, connectTo)
-            val alpn = if (proxy.network == "ws") listOf("http/1.1")
-            else proxy.alpn.ifEmpty { listOf("http/1.1") }
-            ssl = Tls.handshake(
-                socket, result.ip, result.port, sni,
-                alpn = alpn, insecure = true, handshakeTimeoutMs = connectTo,
-            )
-            ssl.soTimeout = windowMs.toInt() + 3000
-
-            // Wrap the transport: raw TLS stream, or WebSocket frames over TLS.
-            val tunnel: Tunnel = if (proxy.network == "ws") {
-                WsTunnel.open(ssl, path = proxy.path.ifBlank { "/" }, host = proxy.hostHeader.ifBlank { sni })
+            plainSocket = Tls.dial(result.ip, result.port, connectTo)
+            val effectiveSocket: Socket = if (isNonTls) {
+                plainSocket.soTimeout = (windowMs + 3000).toInt()
+                plainSocket
             } else {
-                RawTunnel(ssl)
+                val alpn = if (proxy.network == "ws") listOf("http/1.1")
+                else proxy.alpn.ifEmpty { listOf("http/1.1") }
+                val ssl = Tls.handshake(
+                    plainSocket, result.ip, result.port, sni,
+                    alpn = alpn,
+                    insecure = proxy.allowInsecure,
+                    handshakeTimeoutMs = connectTo,
+                    antiDpi = cfg.antiDpi,
+                )
+                ssl.soTimeout = (windowMs + 3000).toInt()
+                sslSocket = ssl
+                ssl
+            }
+
+            // Wrap the transport: raw stream, or WebSocket frames.
+            val tunnel: Tunnel = if (proxy.network == "ws") {
+                WsTunnel.open(effectiveSocket, path = proxy.path.ifBlank { "/" }, host = proxy.hostHeader.ifBlank { sni })
+            } else {
+                RawTunnel(effectiveSocket)
             }
 
             // Proxy handshake header + inner HTTP request, sent as one payload.
@@ -94,6 +105,7 @@ class TunnelValidator(
                 Protocol.TROJAN -> ProxyHandshake.trojanHeader(proxy.password, measureHost, measurePort)
                 Protocol.STORMDNS -> throw UnsupportedOperationException("StormDNS is validated via DNS probe")
                 Protocol.AETHER -> throw UnsupportedOperationException("Aether is validated via Aether engine")
+                else -> throw UnsupportedOperationException("${proxy.protocol.displayTag} is validated via Xray engine")
             }
             val httpReq = buildString {
                 append("GET /__down?bytes=").append(downloadBytes).append(" HTTP/1.1\r\n")
@@ -119,29 +131,35 @@ class TunnelValidator(
             var bodyBytes = 0L
             val deadline = startNs + windowMs * 1_000_000
 
-            while (System.nanoTime() < deadline) {
-                val n = input.read(buf)
-                if (n < 0) break
-                if (n == 0) continue
-                if (firstByteNs == 0L) firstByteNs = System.nanoTime()
-                var i = 0
-                if (!headerDone) {
-                    while (i < n) {
-                        val b = buf[i].toInt()
-                        headerTail = when {
-                            headerTail == 0 && b == '\r'.code -> 1
-                            headerTail == 1 && b == '\n'.code -> 2
-                            headerTail == 2 && b == '\r'.code -> 3
-                            headerTail == 3 && b == '\n'.code -> 4
-                            else -> if (b == '\r'.code) 1 else 0
+            try {
+                while (System.nanoTime() < deadline) {
+                    val remainingMs = ((deadline - System.nanoTime()) / 1_000_000).coerceIn(100, (windowMs + 1000))
+                    effectiveSocket.soTimeout = remainingMs.toInt()
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    if (n == 0) continue
+                    if (firstByteNs == 0L) firstByteNs = System.nanoTime()
+                    var i = 0
+                    if (!headerDone) {
+                        while (i < n) {
+                            val b = buf[i].toInt()
+                            headerTail = when {
+                                headerTail == 0 && b == '\r'.code -> 1
+                                headerTail == 1 && b == '\n'.code -> 2
+                                headerTail == 2 && b == '\r'.code -> 3
+                                headerTail == 3 && b == '\n'.code -> 4
+                                else -> if (b == '\r'.code) 1 else 0
+                            }
+                            i++
+                            if (headerTail == 4) { headerDone = true; break }
                         }
-                        i++
-                        if (headerTail == 4) { headerDone = true; break }
+                        if (headerDone) bodyBytes += (n - i)
+                    } else {
+                        bodyBytes += n
                     }
-                    if (headerDone) bodyBytes += (n - i)
-                } else {
-                    bodyBytes += n
                 }
+            } catch (_: java.net.SocketTimeoutException) {
+                // Deadline expired or timeout stall; score partial downloaded bytes if sufficient
             }
 
             if (bodyBytes < 8 * 1024) throw IOException("tunnel returned too little data")
@@ -158,8 +176,8 @@ class TunnelValidator(
                 healthy = result.healthy && throughput > 0,
             )
         } finally {
-            runCatching { ssl?.close() }
-            runCatching { socket?.close() }
+            runCatching { sslSocket?.close() }
+            runCatching { plainSocket?.close() }
         }
     }
 
@@ -178,10 +196,10 @@ class TunnelValidator(
         fun send(bytes: ByteArray)
     }
 
-    /** Plain TLS stream (network=tcp): write straight through. */
-    private class RawTunnel(ssl: SSLSocket) : Tunnel {
-        private val out: OutputStream = ssl.outputStream
-        override val input: InputStream = ssl.inputStream
+    /** Plain TCP/TLS stream (network=tcp): write straight through. */
+    private class RawTunnel(socket: Socket) : Tunnel {
+        private val out: OutputStream = socket.outputStream
+        override val input: InputStream = socket.inputStream
         override fun send(bytes: ByteArray) {
             if (bytes.isNotEmpty()) out.write(bytes)
             out.flush()
@@ -207,7 +225,7 @@ class TunnelValidator(
         }
 
         companion object {
-            fun open(ssl: SSLSocket, path: String, host: String): WsTunnel {
+            fun open(socket: Socket, path: String, host: String): WsTunnel {
                 val key = java.util.Base64.getEncoder()
                     .encodeToString(ByteArray(16) { Random.nextInt(256).toByte() })
                 val req = buildString {
@@ -219,12 +237,12 @@ class TunnelValidator(
                     append("Sec-WebSocket-Version: 13\r\n")
                     append("User-Agent: Mozilla/5.0\r\n\r\n")
                 }
-                ssl.outputStream.write(req.toByteArray(Charsets.US_ASCII))
-                ssl.outputStream.flush()
+                socket.outputStream.write(req.toByteArray(Charsets.US_ASCII))
+                socket.outputStream.flush()
 
                 // Read the upgrade response header (raw, byte-by-byte to \r\n\r\n,
                 // so we don't consume any frame bytes that follow).
-                val rawIn = ssl.inputStream
+                val rawIn = socket.inputStream
                 val statusLine = StringBuilder()
                 var tail = 0
                 while (true) {
@@ -241,7 +259,7 @@ class TunnelValidator(
                     if (tail == 4) break
                 }
                 if (!statusLine.contains(" 101")) throw IOException("ws upgrade rejected: ${statusLine.take(40)}")
-                return WsTunnel(ssl.outputStream, rawIn)
+                return WsTunnel(socket.outputStream, rawIn)
             }
         }
     }

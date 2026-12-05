@@ -175,6 +175,18 @@ object ShardSocksFront {
      */
     private const val UDP_MAX_PAYLOAD = 500
 
+    /**
+     * Ceiling for sessions whose upstream is a real xray/Aether SOCKS server
+     * (custom profiles, Aether v2.4). Those relay full-size datagrams; only
+     * SHARD's WebSocket nodes need the 500-byte limit above, and applying it to
+     * everyone broke large-datagram UDP (voice, games) on those transports.
+     */
+    const val FULL_UDP_PAYLOAD = 1500
+
+    /** The ceiling for the running session; set by [start]. */
+    @Volatile
+    private var udpMaxPayload = UDP_MAX_PAYLOAD
+
     /** How often the oversized-UDP diagnosis is written. See [reportOversizedUdp]. */
     private const val UDP_OVERSIZED_REPORT_INTERVAL_MS = 3_000L
 
@@ -194,7 +206,7 @@ object ShardSocksFront {
         if (now - lastOversizedReport < UDP_OVERSIZED_REPORT_INTERVAL_MS) return
         lastOversizedReport = now
         ConnectionLog.record(
-            "$TAG UDP $payloadSize B > $UDP_MAX_PAYLOAD B to $destination:$port — the node's WebSocket leg drops datagrams this big; refusing so the app falls back to TCP"
+            "$TAG UDP $payloadSize B > $udpMaxPayload B to $destination:$port — the node's WebSocket leg drops datagrams this big; refusing so the app falls back to TCP"
         )
     }
 
@@ -307,7 +319,11 @@ object ShardSocksFront {
      * @param socksPort xray's SOCKS listener, i.e. [ShardManager.SOCKS_PORT].
      */
     @Synchronized
-    fun start(socksPort: Int, dnsUpstreams: List<String> = emptyList()): Boolean {
+    fun start(
+        socksPort: Int,
+        dnsUpstreams: List<String> = emptyList(),
+        maxUdpPayload: Int = UDP_MAX_PAYLOAD,
+    ): Boolean {
         if (running.get()) {
             ConnectionLog.record("$TAG already running")
             return true
@@ -318,9 +334,11 @@ object ShardSocksFront {
         // the exact inconsistency a user reported as "plain UDP DNS only works
         // on WireGuard". Reject anything that is not a bare IP: these front-ends
         // have no TLS stack, so a DoT/DoH URL is a no-op rather than a resolver.
-        if (dnsUpstreams.isNotEmpty()) {
-            this.dnsUpstreams = dnsUpstreams
-        }
+        // Every session states its own list (or gets the defaults): keeping
+        // the previous session's custom resolvers when none were passed leaked
+        // one profile's DNS choice into the next.
+        this.dnsUpstreams = dnsUpstreams.ifEmpty { DNS_UPSTREAMS }
+        udpMaxPayload = maxUdpPayload.coerceIn(UDP_MAX_PAYLOAD, FULL_UDP_PAYLOAD)
         upstreamPort = socksPort
 
         val server = try {
@@ -678,7 +696,7 @@ object ShardSocksFront {
         // EDNS0 (Chrome does this) would enter the WebSocket leg and vanish, and
         // the retry thread would send it to the other resolver with the same
         // result. Dropping it here lets the app re-ask over TCP, which works.
-        if (pending.query.size > UDP_MAX_PAYLOAD) {
+        if (pending.query.size > udpMaxPayload) {
             reportOversizedUdp(pending.query.size, "dns", 53)
             return
         }
@@ -916,11 +934,11 @@ object ShardSocksFront {
                         val age = now - pending.sentAt
                         when {
                             age > DNS_PENDING_TTL_MS -> dnsPending.remove(entry.key)
-                            age > DNS_RETRY_MS && pending.tried < DNS_UPSTREAMS.size -> {
+                            age > DNS_RETRY_MS && pending.tried < dnsUpstreams.size -> {
                                 // Relative to where this query started, so a learned
                                 // preference of 8.8.8.8 retries on 1.1.1.1 and not
                                 // on itself.
-                                val next = (pending.order + pending.tried) % DNS_UPSTREAMS.size
+                                val next = (pending.order + pending.tried) % dnsUpstreams.size
                                 pending.tried += 1
                                 pending.sentAt = now
                                 sendDnsQuery(pending, next)
@@ -1059,14 +1077,14 @@ object ShardSocksFront {
         // Paying that once here, while the connect animation is still on screen,
         // is the difference between a first page that opens and one that hangs.
         Thread({
-            DNS_UPSTREAMS.indices.forEach { index ->
+            dnsUpstreams.indices.forEach { index ->
                 runCatching { dnsChannel(index) }
             }
             // A real query down each channel, not just the associate. This both
             // pays the lazy-outbound cost up front and lets the reply set
             // [dnsPreferred] — so the user's first lookup already goes to the
             // resolver this node can reach.
-            DNS_UPSTREAMS.indices.forEach { index ->
+            dnsUpstreams.indices.forEach { index ->
                 runCatching { probeDnsChannel(index) }
             }
         }, "shard-front-dns-warm").apply { isDaemon = true }.start()
@@ -1189,7 +1207,7 @@ object ShardSocksFront {
                 // the flow, lwIP reports it to the app, and the app falls back to
                 // TCP immediately. Chrome recovers in under a second; apps that
                 // only ever send small UDP keep working untouched.
-                if (payload.size > UDP_MAX_PAYLOAD) {
+                if (payload.size > udpMaxPayload) {
                     reportOversizedUdp(payload.size, sendTo.hostAddress, sendToPort)
                     runCatching { association.close() }
                     associations.remove(conid)

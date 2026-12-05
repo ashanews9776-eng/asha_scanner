@@ -84,49 +84,72 @@ object CoreConfig {
 
 
     /**
-     * Formats an endpoint or clean IP to ensure the port matches protocol expectations.
-     * MASQUE / MIM run over HTTPS/QUIC (port 443). WireGuard / WoW run over port 2408.
-     * Port 2408 is NEVER valid for MASQUE (Cloudflare does not listen for TLS/QUIC on 2408).
+     * Parses [raw] into `(host, port, isIpv6)` without breaking IPv6 colons.
+     * Supports `[2606:4700::1]:443`, `[2606:4700::1]`, bare `2606:4700::1`,
+     * `162.159.192.1:2408`, and `162.159.192.1`.
      */
-    fun formatPeerForProtocol(rawPeer: String?, protocol: String): String? {
-        if (rawPeer.isNullOrBlank()) return null
-        val clean = rawPeer.trim()
+    fun splitHostPort(raw: String?): Triple<String, Int?, Boolean>? {
+        val clean = raw?.trim().orEmpty()
         if (clean.isEmpty()) return null
-
-        val isMasque = protocol.lowercase() in listOf(
-            "pow", "masque", "mim", "wom", "chain", "psiphon-over-warp", "tor-over-warp", "wg-over-masque"
-        )
-        val defaultPort = if (isMasque) 443 else 2408
 
         val host: String
         val port: Int?
         val isIpv6: Boolean
 
         if (clean.startsWith("[") && clean.contains("]:")) {
-            host = clean.substringBeforeLast("]:").removePrefix("[")
+            host = clean.substringBeforeLast("]:").removePrefix("[").trim()
             port = clean.substringAfterLast("]:").toIntOrNull()
             isIpv6 = true
         } else if (clean.startsWith("[") && clean.endsWith("]")) {
-            host = clean.removeSurrounding("[", "]")
+            host = clean.removeSurrounding("[", "]").trim()
             port = null
             isIpv6 = true
         } else if (clean.count { it == ':' } >= 2) {
-            // Unbracketed IPv6 without port
+            // Unbracketed IPv6 without explicit port
             host = clean
             port = null
             isIpv6 = true
         } else if (clean.contains(":")) {
-            // IPv4 with port
-            host = clean.substringBeforeLast(":")
+            // IPv4 or hostname with port
+            host = clean.substringBeforeLast(":").trim()
             port = clean.substringAfterLast(":").toIntOrNull()
             isIpv6 = false
         } else {
-            // IPv4 or domain without port
             host = clean
             port = null
             isIpv6 = false
         }
 
+        if (host.isEmpty()) return null
+        return Triple(host, port, isIpv6)
+    }
+
+    /** Returns the bare IPv4/IPv6/hostname portion of [raw], or null if empty. */
+    fun extractEndpointHost(raw: String?): String? = splitHostPort(raw)?.first
+
+    /** True when [raw] represents an IPv6 address (with or without brackets/port). */
+    fun isIpv6Address(raw: String?): Boolean = splitHostPort(raw)?.third == true
+
+    /**
+     * Formats an endpoint for `AETHER_ENROLL_ADDRESS` (WARP account API uses HTTPS/443).
+     * Properly brackets IPv6 addresses and strips WireGuard UDP ports (e.g. `:2408`).
+     */
+    fun formatEnrollAddress(rawEndpoint: String?, fallback: String = "162.159.192.1:443"): String {
+        val (host, _, isIpv6) = splitHostPort(rawEndpoint) ?: return fallback
+        return if (isIpv6) "[$host]:443" else "$host:443"
+    }
+
+    /**
+     * Formats an endpoint or clean IP to ensure the port matches protocol expectations.
+     * MASQUE / MIM run over HTTPS/QUIC (port 443). WireGuard / WoW run over port 2408.
+     * Port 2408 is NEVER valid for MASQUE (Cloudflare does not listen for TLS/QUIC on 2408).
+     */
+    fun formatPeerForProtocol(rawPeer: String?, protocol: String): String? {
+        val (host, port, isIpv6) = splitHostPort(rawPeer) ?: return null
+
+        val isMasque = protocol.lowercase() in listOf(
+            "pow", "masque", "mim", "wom", "chain", "psiphon-over-warp", "tor-over-warp", "wg-over-masque"
+        )
         val targetPort = if (isMasque) {
             if (port == 2408 || port == null) 443 else port
         } else {
@@ -141,19 +164,7 @@ object CoreConfig {
      * or is a valid IPv4/IPv6 target address.
      */
     fun isWarpEndpoint(raw: String?): Boolean {
-        if (raw.isNullOrBlank()) return false
-        val clean = raw.trim()
-        val host = if (clean.startsWith("[") && clean.contains("]:")) {
-            clean.substringBeforeLast("]:").removePrefix("[")
-        } else if (clean.startsWith("[") && clean.endsWith("]")) {
-            clean.removeSurrounding("[", "]")
-        } else if (clean.count { it == ':' } >= 2) {
-            clean
-        } else if (clean.contains(":")) {
-            clean.substringBeforeLast(":")
-        } else {
-            clean
-        }.trim()
+        val host = extractEndpointHost(raw) ?: return false
 
         val warpPrefixes = listOf(
             "162.159.192.", "162.159.193.", "162.159.195.", "162.159.204.",

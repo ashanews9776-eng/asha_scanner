@@ -2,10 +2,14 @@ package web
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/subtle"
 	_ "embed"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 
 	"github.com/ashanews9776-eng/asha_scanner/linux/pkg/dns"
@@ -20,6 +24,7 @@ var appHTML string
 // Server coordinates the local web dashboard and native desktop UI.
 type Server struct {
 	port       int
+	token      string
 	engine     *scanner.Engine
 	vpnMgr     *vpn.Manager
 	lastState  scanner.ScanProgress
@@ -32,36 +37,92 @@ type Server struct {
 	connecting bool
 }
 
-// NewServer returns an initialized web server.
+// NewServer returns an initialized web server with a per-session CSRF token.
 func NewServer(port int) *Server {
+	tokBytes := make([]byte, 32)
+	_, _ = rand.Read(tokBytes)
 	return &Server{
-		port: port,
-		tele: NewTelemetry(vpn.DefaultTunDevice, vpn.DefaultSocksPort),
+		port:  port,
+		token: hex.EncodeToString(tokBytes),
+		tele:  NewTelemetry(vpn.DefaultTunDevice, vpn.DefaultSocksPort),
 	}
+}
+
+func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		host := r.Host
+		if !strings.HasPrefix(host, "127.0.0.1:") && !strings.HasPrefix(host, "localhost:") {
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			return
+		}
+		if origin := r.Header.Get("Origin"); origin != "" {
+			if !strings.HasPrefix(origin, "http://127.0.0.1:") && !strings.HasPrefix(origin, "http://localhost:") {
+				http.Error(w, "Forbidden", http.StatusForbidden)
+				return
+			}
+		}
+		tok := r.Header.Get("X-Asha-Token")
+		if len(tok) == 0 || subtle.ConstantTimeCompare([]byte(tok), []byte(s.token)) != 1 {
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			return
+		}
+		next(w, r)
+	}
+}
+
+func (s *Server) routes() http.Handler {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("/", s.handleIndex)
+	mux.HandleFunc("/api/scan/start", s.requireAuth(s.handleStartScan))
+	mux.HandleFunc("/api/scan/status", s.requireAuth(s.handleScanStatus))
+	mux.HandleFunc("/api/scan/stop", s.requireAuth(s.handleStopScan))
+	mux.HandleFunc("/api/vpn/connect", s.requireAuth(s.handleVpnConnect))
+	mux.HandleFunc("/api/vpn/disconnect", s.requireAuth(s.handleVpnDisconnect))
+	mux.HandleFunc("/api/vpn/status", s.requireAuth(s.handleVpnStatus))
+	mux.HandleFunc("/api/dns/test", s.requireAuth(s.handleDnsTest))
+	mux.HandleFunc("/api/dns/apply", s.requireAuth(s.handleDnsApply))
+	mux.HandleFunc("/api/export", s.requireAuth(s.handleExport))
+
+	return mux
 }
 
 // Start launches the HTTP server listener.
 func (s *Server) Start() error {
-	mux := http.NewServeMux()
-
-	mux.HandleFunc("/", s.handleIndex)
-	mux.HandleFunc("/api/scan/start", s.handleStartScan)
-	mux.HandleFunc("/api/scan/status", s.handleScanStatus)
-	mux.HandleFunc("/api/scan/stop", s.handleStopScan)
-	mux.HandleFunc("/api/vpn/connect", s.handleVpnConnect)
-	mux.HandleFunc("/api/vpn/disconnect", s.handleVpnDisconnect)
-	mux.HandleFunc("/api/vpn/status", s.handleVpnStatus)
-	mux.HandleFunc("/api/dns/test", s.handleDnsTest)
-	mux.HandleFunc("/api/dns/apply", s.handleDnsApply)
-	mux.HandleFunc("/api/export", s.handleExport)
-
 	addr := fmt.Sprintf("127.0.0.1:%d", s.port)
-	return http.ListenAndServe(addr, mux)
+	// The telemetry sampler was constructed but never run, so ping, speed and
+	// exit country stayed empty for the whole session.
+	s.mu.Lock()
+	if s.teleStop == nil {
+		s.teleStop = make(chan struct{})
+		go s.tele.Run(s.currentVpnStatus, s.teleStop)
+	}
+	s.mu.Unlock()
+	return http.ListenAndServe(addr, s.routes())
+}
+
+// currentVpnStatus reports the live session's status for the telemetry loop.
+func (s *Server) currentVpnStatus() string {
+	s.mu.Lock()
+	mgr := s.vpnMgr
+	s.mu.Unlock()
+	if mgr == nil {
+		return string(vpn.StatusDisconnected)
+	}
+	st, _ := mgr.Status()
+	return string(st)
 }
 
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
+	// The page embeds the session token, so serve it only under a loopback
+	// Host — a DNS-rebinding page must not be able to read it.
+	if !strings.HasPrefix(r.Host, "127.0.0.1:") && !strings.HasPrefix(r.Host, "localhost:") {
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Write([]byte(appHTML))
+	html := strings.ReplaceAll(appHTML, "__ASHA_SESSION_TOKEN__", s.token)
+	w.Write([]byte(html))
 }
 
 func (s *Server) handleStartScan(w http.ResponseWriter, r *http.Request) {
@@ -197,21 +258,38 @@ func (s *Server) handleVpnConnect(w http.ResponseWriter, r *http.Request) {
 	opts.BypassIran = req.BypassIran
 	opts.KillSwitch = req.KillSwitch
 	if req.ProxyLink != "" {
-		p, _ := parser.Parse(req.ProxyLink)
+		p, err := parser.Parse(req.ProxyLink)
+		if err != nil {
+			s.connecting = false
+			s.mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]string{"status": "error", "message": "Invalid config link: " + err.Error()})
+			return
+		}
 		opts.Proxy = p
+		if req.Protocol == "" {
+			opts.Protocol = "custom"
+		}
 	}
 
-	s.vpnMgr = vpn.NewManager(opts)
-	s.tele.Restart(s.vpnMgr.SocksPort(), s.vpnMgr.TunDeviceName())
+	prevMgr := s.vpnMgr
+	mgr := vpn.NewManager(opts)
+	s.vpnMgr = mgr
+	s.tele.Restart(mgr.SocksPort(), mgr.TunDeviceName())
 	s.mu.Unlock()
 
 	go func() {
-		err := s.vpnMgr.Connect()
+		if prevMgr != nil {
+			prevMgr.Disconnect()
+		}
+		err := mgr.Connect()
 		s.mu.Lock()
-		s.connecting = false
+		if s.vpnMgr == mgr {
+			s.connecting = false
+		}
 		s.mu.Unlock()
 		if err != nil {
-			s.vpnMgr.SetMessage(err.Error())
+			mgr.SetMessage(err.Error())
 		}
 	}()
 
@@ -221,13 +299,14 @@ func (s *Server) handleVpnConnect(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleVpnDisconnect(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	// Cancelling a connect-in-progress counts as a disconnect too: the
 	// connect goroutine honours it at its next checkpoint.
 	s.connecting = false
-	if s.vpnMgr != nil {
-		s.vpnMgr.Disconnect()
+	mgr := s.vpnMgr
+	s.mu.Unlock()
+
+	if mgr != nil {
+		mgr.Disconnect()
 	}
 	s.tele.Reset()
 
@@ -237,16 +316,19 @@ func (s *Server) handleVpnDisconnect(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleVpnStatus(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	mgr := s.vpnMgr
+	s.mu.Unlock()
 
 	status := vpn.StatusDisconnected
 	durationSec := int64(0)
 	msg := ""
-	if s.vpnMgr != nil {
-		st, dur := s.vpnMgr.Status()
+	coreLog := ""
+	if mgr != nil {
+		st, dur := mgr.Status()
 		status = st
 		durationSec = int64(dur.Seconds())
-		msg = s.vpnMgr.Message
+		msg = mgr.MessageText()
+		coreLog = mgr.CoreLogTail()
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -258,6 +340,8 @@ func (s *Server) handleVpnStatus(w http.ResponseWriter, r *http.Request) {
 		"status":      status,
 		"durationSec": durationSec,
 		"message":     msg,
+		"coreLog":     coreLog,
+		"version":     vpn.Version,
 		"ping":        pingMs,
 		"speedDown":   downBps,
 		"speedUp":     upBps,

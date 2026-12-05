@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.dp
 import com.ahoura.asha_scanner_ip.ui.theme.BgBase
 import com.ahoura.asha_scanner_ip.ui.theme.NeonCyan
 import com.ahoura.asha_scanner_ip.ui.theme.NeonViolet
+import com.ahoura.asha_scanner_ip.ui.theme.OnAccent
 import com.ahoura.asha_scanner_ip.ui.theme.Outline
 import com.ahoura.asha_scanner_ip.ui.theme.SurfaceCardAlt
 import com.ahoura.asha_scanner_ip.ui.theme.TextMuted
@@ -62,7 +63,7 @@ fun SegmentedControl(
                 ) {
                     Text(
                         label,
-                        color = if (selected) BgBase else TextSecondary,
+                        color = if (selected) OnAccent else TextSecondary,
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                     )

@@ -73,16 +73,20 @@ object Tls {
         } else {
             plain
         }
+        val hostForVerification = sni.ifBlank { ip }
         val ctx = if (insecure) insecureContext else secureContext
-        val ssl = ctx.socketFactory.createSocket(targetSocket, ip, port, true) as SSLSocket
+        val ssl = ctx.socketFactory.createSocket(targetSocket, hostForVerification, port, true) as SSLSocket
         ssl.soTimeout = handshakeTimeoutMs
         ssl.useClientMode = true
         val params = ssl.sslParameters
+        if (!insecure) {
+            params.endpointIdentificationAlgorithm = "HTTPS"
+        }
         if (sni.isNotBlank() && !isIpLiteral(sni)) {
             params.serverNames = listOf(SNIHostName(sni))
         }
         val effectiveAlpn = if (antiDpi != null && antiDpi.enabled && antiDpi.alpn.isNotBlank()) {
-            listOf(antiDpi.alpn)
+            antiDpi.alpn.split(',').map { it.trim() }.filter { it.isNotEmpty() }
         } else {
             alpn
         }
@@ -102,8 +106,15 @@ object Tls {
         return ssl
     }
 
-    private fun isIpLiteral(s: String): Boolean =
-        s.isNotEmpty() && (s[0].isDigit() || s.contains(':'))
+    fun isIpLiteral(s: String): Boolean {
+        if (s.isEmpty()) return false
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+            return android.net.InetAddresses.isNumericAddress(s)
+        }
+        val ipv4Regex = Regex("^((25[0-5]|(2[0-4]|1\\d|[1-9]|)\\d)\\.){3}(25[0-5]|(2[0-4]|1\\d|[1-9]|)\\d)$")
+        if (ipv4Regex.matches(s)) return true
+        return s.contains(":") && runCatching { java.net.Inet6Address.getByName(s) is java.net.Inet6Address }.getOrDefault(false)
+    }
 
     fun isCloudflareTlsPort(port: Int): Boolean =
         port in listOf(443, 2053, 2083, 2087, 2096, 8443)

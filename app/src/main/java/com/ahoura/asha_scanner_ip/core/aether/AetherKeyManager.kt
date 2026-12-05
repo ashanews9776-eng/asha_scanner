@@ -2,7 +2,11 @@ package com.ahoura.asha_scanner_ip.core.aether
 
 import android.content.Context
 import android.util.Log
+import com.ahoura.asha_scanner_ip.core.guard.AshaCarrier
 import com.ahoura.asha_scanner_ip.core.guard.ConnectionLog
+import com.ahoura.asha_scanner_ip.core.guard.CoreConfig
+import com.ahoura.asha_scanner_ip.core.guard.IdentityProvisioner
+import com.ahoura.asha_scanner_ip.core.guard.ShardManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.BufferedReader
@@ -46,16 +50,25 @@ object AetherKeyManager {
 
     private val registrationLock = ReentrantLock()
 
+    @Volatile
+    var lastError: String = ""
+        private set
+
     private fun binary(context: Context): File =
         File(context.applicationInfo.nativeLibraryDir, BINARY_NAME)
 
     /**
      * Reads and parses a TOML identity file.
+     * Rejects empty-cert placeholder MASQUE files so broken identities are re-provisioned.
      */
     fun parseIdentity(file: File): AetherKeyInfo? {
         if (!file.exists() || !file.canRead() || file.length() < 20) return null
         return try {
             val text = file.readText()
+            // A MASQUE identity without a device certificate is a non-MASQUE placeholder and unusable.
+            if (file.name.contains("masque", ignoreCase = true) && text.contains("cert_pem = \"\"")) {
+                return null
+            }
             var deviceId = ""
             var ipv4 = ""
             var ipv6 = ""
@@ -153,7 +166,8 @@ object AetherKeyManager {
 
     /**
      * Automatically ensures required keys for [protocol] exist and are valid.
-     * If missing, performs automatic background registration with anti-censorship parameters.
+     * If missing or placeholder/corrupt, clears broken target files (since aether --register
+     * skips existing files) and provisions fresh keys via direct + fallback ladder.
      */
     suspend fun ensureKeysFor(
         context: Context,
@@ -165,6 +179,15 @@ object AetherKeyManager {
             return@withContext true
         }
 
+        // Remove only broken/placeholder files required for this protocol so `--register`
+        // can replace them (libaether_v24 skips any file already present on disk).
+        requiredFilesForProtocol(protocol).forEach { fileName ->
+            val f = File(context.filesDir, fileName)
+            if (f.exists() && parseIdentity(f) == null) {
+                runCatching { f.delete() }
+            }
+        }
+
         val target = registerTargetForProtocol(protocol)
         Log.i(TAG, "WARP keys missing for $protocol, auto-provisioning target '$target'…")
         onProgress("Acquiring Cloudflare credentials ($protocol)…")
@@ -173,81 +196,286 @@ object AetherKeyManager {
 
     /**
      * Renews all 5 Cloudflare WARP identities in one unified operation.
+     * Moves existing files aside first (restoring valid backups if renewal fails)
+     * because `libaether_v24 --register` refuses to overwrite existing files.
      */
     suspend fun renewAllKeys(
         context: Context,
         onProgress: (String) -> Unit = {},
     ): Boolean = withContext(Dispatchers.IO) {
         onProgress("Renewing all Cloudflare credentials…")
-        registerKeys(context, "all", onProgress)
+        val identityNames = listOf(
+            FILE_WG_PRIMARY,
+            FILE_WG_SECONDARY,
+            FILE_MASQUE_PRIMARY,
+            FILE_MASQUE_SECONDARY,
+            FILE_WOM_INNER,
+        )
+        val backups = mutableListOf<Pair<File, File>>()
+        identityNames.forEach { name ->
+            val original = File(context.filesDir, name)
+            if (original.exists()) {
+                val backup = File(context.cacheDir, "$name.bak")
+                runCatching {
+                    original.copyTo(backup, overwrite = true)
+                    if (original.delete()) backups += (original to backup)
+                }
+            }
+        }
+
+        val ok = registerKeys(context, "all", onProgress)
+        // Per identity, success or not: a renewal can count as successful with
+        // only some of the five files re-issued, and deleting every backup
+        // then threw away the still-valid identities that were not renewed.
+        // Anything the registration did not replace with a valid identity gets
+        // its previous version back.
+        backups.forEach { (orig, bak) ->
+            if (parseIdentity(orig) == null && bak.exists() && parseIdentity(bak) != null) {
+                runCatching { bak.copyTo(orig, overwrite = true) }
+            }
+            runCatching { bak.delete() }
+        }
+        ok
+    }
+
+    internal data class RegistrationAttempt(
+        val label: String,
+        val args: List<String>,
+        val timeoutSecs: Long = 30L,
+        val upstreamProxy: String? = null,
+    )
+
+    internal fun parseApiAddressArg(rawCleanIp: String?): Pair<String, Boolean>? {
+        val raw = rawCleanIp?.trim().orEmpty()
+        if (raw.isEmpty() || !CoreConfig.isWarpEndpoint(raw)) return null
+        val (host, port, isIpv6) = CoreConfig.splitHostPort(raw) ?: return null
+        // WARP API speaks HTTPS on 443; strip WireGuard UDP ports (e.g. 2408).
+        val effectivePort = if (port != null && port != 2408 && port != 443) port else null
+        val formatted = when {
+            isIpv6 && effectivePort != null -> "[$host]:$effectivePort"
+            isIpv6 -> "[$host]"
+            effectivePort != null -> "$host:$effectivePort"
+            else -> host
+        }
+        return formatted to isIpv6
+    }
+
+    internal fun buildDirectAttemptArgs(
+        kind: String,
+        preferFragment: Boolean,
+        apiAddress: String? = null,
+        apiIpv6: Boolean = false,
+        useEchAuto: Boolean = false,
+    ): List<String> {
+        val args = mutableListOf(
+            "--register", kind,
+            if (apiIpv6) "-6" else "-4",
+            "--tls-ciphers", "ALL:!aPSK:!ECDSA+SHA1:!3DES",
+            "--tls-groups", "X25519MLKEM768:X25519:P-256:P-384",
+            "--tls-sigalgs", "ecdsa_secp256r1_sha256:rsa_pss_rsae_sha256:rsa_pkcs1_sha256:ecdsa_secp384r1_sha384:rsa_pss_rsae_sha384:rsa_pkcs1_sha384:rsa_pss_rsae_sha512:rsa_pkcs1_sha512",
+            "--log-level", "info",
+        )
+        if (preferFragment) {
+            args.addAll(listOf("--fragment", "--fragment-size", "10-30", "--fragment-delay", "10-50"))
+        }
+        // Only pass `--api-address` WITHOUT `--api-sni`/`--api-host` so Aether v2.4 keeps its
+        // built-in multi-domain fallback (api.devices.cloudflare.com -> api.cloudflareclient.com).
+        if (!apiAddress.isNullOrBlank()) {
+            args.addAll(listOf("--api-address", apiAddress))
+        }
+        if (useEchAuto) {
+            args.addAll(listOf(
+                "--ech", "auto",
+                "--ech-dns", "udp://1.1.1.1",
+                "--ech-domain", "cloudflare-ech.com",
+            ))
+        }
+        return args
+    }
+
+    internal fun buildRegistrationLadder(
+        kind: String,
+        cleanIp: String?,
+        isMci: Boolean,
+    ): List<RegistrationAttempt> {
+        val primaryFragment = !isMci
+        val parsedClean = parseApiAddressArg(cleanIp)
+        val attempts = mutableListOf<RegistrationAttempt>()
+        val seenArgs = LinkedHashSet<List<String>>()
+
+        fun addAttempt(label: String, args: List<String>, timeoutSecs: Long = 30L) {
+            if (seenArgs.add(args)) {
+                attempts += RegistrationAttempt(label = label, args = args, timeoutSecs = timeoutSecs)
+            }
+        }
+
+        // 1. Carrier-matched multi-domain attempt (pinned to clean WARP edge IP if available)
+        if (parsedClean != null) {
+            val (addr, ipv6) = parsedClean
+            addAttempt(
+                label = "clean-ip multi-domain (${if (primaryFragment) "fragment" else "plain"})",
+                args = buildDirectAttemptArgs(kind, preferFragment = primaryFragment, apiAddress = addr, apiIpv6 = ipv6),
+                timeoutSecs = 30L,
+            )
+        }
+
+        // 2. Direct multi-domain auto resolution without pinned clean IP (recovers from stale/blocked clean_ip)
+        addAttempt(
+            label = "direct multi-domain (${if (primaryFragment) "fragment" else "plain"})",
+            args = buildDirectAttemptArgs(kind, preferFragment = primaryFragment),
+            timeoutSecs = 30L,
+        )
+
+        // 3. Alternate ClientHello fragmentation polarity (handles misdetected Wi-Fi/hotspot carriers)
+        addAttempt(
+            label = "direct multi-domain (${if (!primaryFragment) "fragment" else "plain"})",
+            args = buildDirectAttemptArgs(kind, preferFragment = !primaryFragment),
+            timeoutSecs = 25L,
+        )
+
+        // 4. Encrypted Client Hello (ECH auto via valid udp://1.1.1.1 URL scheme)
+        addAttempt(
+            label = "ech-auto fallback",
+            args = buildDirectAttemptArgs(kind, preferFragment = true, useEchAuto = true),
+            timeoutSecs = 25L,
+        )
+
+        return attempts
+    }
+
+    internal fun stripInheritedAetherEnv(env: MutableMap<String, String>) {
+        env.keys.removeAll { it.startsWith("AETHER_") }
+    }
+
+    internal fun sanitizeProcessEnvironment(env: MutableMap<String, String>, context: Context) {
+        // Clear any AETHER_* env vars leaked into the shared process environment by GuardVpnService
+        // (e.g. stale AETHER_UPSTREAM / AETHER_ENROLL_ADDRESS / AETHER_API_SNI).
+        stripInheritedAetherEnv(env)
+        env["HOME"] = context.filesDir.absolutePath
+        env["TMPDIR"] = context.cacheDir.absolutePath
+        env["AETHER_CONFIG"] = File(context.filesDir, FILE_WG_PRIMARY).absolutePath
+        env["AETHER_MASQUE_CONFIG"] = File(context.filesDir, FILE_MASQUE_PRIMARY).absolutePath
+        env["AETHER_WG_CONFIG"] = File(context.filesDir, FILE_WG_PRIMARY).absolutePath
+        val certDirs = listOf("/apex/com.android.conscrypt/cacerts", "/system/etc/security/cacerts")
+            .filter { File(it).isDirectory }
+        if (certDirs.isNotEmpty()) {
+            env["SSL_CERT_DIR"] = certDirs.joinToString(":")
+        }
     }
 
     /**
-     * Executes Aether v2.4 CLI registration command with anti-censorship arguments.
+     * Executes Aether v2.4 CLI registration across a resilient fallback ladder.
      */
     private fun registerKeys(
         context: Context,
         kind: String,
         onProgress: (String) -> Unit,
     ): Boolean = registrationLock.withLock {
+        lastError = ""
         val bin = binary(context)
         if (!bin.exists() || !bin.canExecute()) {
             val err = "Aether v2.4 binary missing or not executable at ${bin.absolutePath}"
+            lastError = err
             Log.e(TAG, err)
             ConnectionLog.record("$TAG: $err")
             onProgress("Aether binary missing or not executable")
             return false
         }
 
-        val args = mutableListOf(
-            bin.absolutePath,
-            "--register", kind,
-            "--fragment",
-            "--fragment-size", "10-30",
-            "--fragment-delay", "10-50",
-            "--tls-ciphers", "ALL:!aPSK:!ECDSA+SHA1:!3DES",
-            "--tls-groups", "X25519MLKEM768:X25519:P-256:P-384",
-            "--tls-sigalgs", "ecdsa_secp256r1_sha256:rsa_pss_rsae_sha256:rsa_pkcs1_sha256:ecdsa_secp384r1_sha384:rsa_pss_rsae_sha384:rsa_pkcs1_sha384:rsa_pss_rsae_sha512:rsa_pkcs1_sha512",
-            "--log-level", "info",
-        )
-
-        // Check if user has a scanned clean Cloudflare IP to bypass potential DNS poisoning
         val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
-        val storedClean = prefs.getString("clean_ip", null)?.trim().orEmpty()
-        if (storedClean.isNotBlank()) {
-            val ipOnly = storedClean.substringBefore(":")
-            args.addAll(listOf(
-                "--api-address", ipOnly,
-                "--api-sni", "api.devices.cloudflare.com",
-                "--api-host", "api.devices.cloudflare.com",
-            ))
+        val storedClean = prefs.getString("clean_ip", null)?.trim()
+        val isMci = AshaCarrier.isMci(context)
+        val ladder = buildRegistrationLadder(kind = kind, cleanIp = storedClean, isMci = isMci)
+
+        var lastExitCode = -1
+        var lastErrLine = ""
+        var timedOutCount = 0
+
+        for ((idx, attempt) in ladder.withIndex()) {
+            if (idx > 0) {
+                ConnectionLog.record("$TAG: retrying via ${attempt.label}")
+            }
+            val result = runRegisterAttempt(context, bin, attempt, kind, onProgress)
+            if (result.succeeded) return true
+            lastExitCode = result.exitCode
+            if (result.lastErr.isNotBlank()) lastErrLine = result.lastErr
+            if (result.timedOut) timedOutCount++
         }
 
-        Log.i(TAG, "Starting key registration: ${args.joinToString(" ")}")
-        ConnectionLog.record("$TAG: Starting registration for '$kind'")
-
-        val builder = ProcessBuilder(args)
-        builder.directory(context.filesDir)
-        builder.redirectErrorStream(true)
-        builder.environment().apply {
-            put("HOME", context.filesDir.absolutePath)
-            put("TMPDIR", context.cacheDir.absolutePath)
-            put("AETHER_CONFIG", File(context.filesDir, FILE_WG_PRIMARY).absolutePath)
-            put("AETHER_MASQUE_CONFIG", File(context.filesDir, FILE_MASQUE_PRIMARY).absolutePath)
-            put("AETHER_WG_CONFIG", File(context.filesDir, FILE_WG_PRIMARY).absolutePath)
-            val certDirs = listOf("/apex/com.android.conscrypt/cacerts", "/system/etc/security/cacerts")
-                .filter { File(it).isDirectory }
-            if (certDirs.isNotEmpty()) {
-                put("SSL_CERT_DIR", certDirs.joinToString(":"))
+        // Last resort when direct API is censored/filtered: provision through SHARD SOCKS proxy
+        val shardAlreadyUp = ShardManager.isRunning
+        val shardListener = IdentityProvisioner.ensureShardListener(context)
+        if (shardListener != null) {
+            try {
+                ConnectionLog.record("$TAG: retrying via SHARD upstream socks5h://$shardListener")
+                val upstreamAttempt = RegistrationAttempt(
+                    label = "SHARD upstream fallback",
+                    args = listOf(
+                        "--register", kind,
+                        "--upstream", "socks5h://$shardListener",
+                        "--log-level", "info",
+                    ),
+                    timeoutSecs = 45L,
+                )
+                val result = runRegisterAttempt(context, bin, upstreamAttempt, kind, onProgress)
+                if (result.succeeded) return true
+                lastExitCode = result.exitCode
+                if (result.lastErr.isNotBlank()) lastErrLine = result.lastErr
+                if (result.timedOut) timedOutCount++
+            } finally {
+                IdentityProvisioner.releaseShardListener(startedOurselves = !shardAlreadyUp)
             }
         }
 
+        val finalMsg = when {
+            lastErrLine.isNotBlank() -> {
+                lastError = lastErrLine
+                "Key registration failed: ${lastErrLine.take(65)}"
+            }
+            timedOutCount >= ladder.size -> {
+                lastError = "Registration timed out across ${ladder.size} direct routes"
+                "Registration process timed out"
+            }
+            else -> {
+                lastError = "Cloudflare API unreachable (exit code: $lastExitCode)"
+                lastError
+            }
+        }
+        onProgress(finalMsg)
+        false
+    }
+
+    private data class AttemptOutcome(
+        val succeeded: Boolean,
+        val timedOut: Boolean = false,
+        val exitCode: Int = -1,
+        val lastErr: String = "",
+    )
+
+    private fun runRegisterAttempt(
+        context: Context,
+        bin: File,
+        attempt: RegistrationAttempt,
+        kind: String,
+        onProgress: (String) -> Unit,
+    ): AttemptOutcome {
+        val fullArgs = listOf(bin.absolutePath) + attempt.args
+        Log.i(TAG, "Registration [${attempt.label}]: ${fullArgs.joinToString(" ")}")
+        ConnectionLog.record("$TAG: Starting registration for '$kind' [${attempt.label}]")
+
+        val builder = ProcessBuilder(fullArgs)
+        builder.directory(context.filesDir)
+        builder.redirectErrorStream(true)
+        sanitizeProcessEnvironment(builder.environment(), context)
+
         val proc = try {
-            builder.start()
+            builder.start().apply {
+                // Close stdin immediately so the CLI cannot hang on interactive prompts
+                runCatching { outputStream.close() }
+            }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to start Aether registration: ${e.message}", e)
-            onProgress("Failed to execute key registration: ${e.message}")
-            return false
+            return AttemptOutcome(succeeded = false, lastErr = e.message ?: "exec failed")
         }
 
         var successSeen = false
@@ -261,10 +489,15 @@ object AetherKeyManager {
                         if (line.contains("identities ready") || line.contains("identity ready")) {
                             successSeen = true
                         }
-                        if (line.contains("Error") || line.contains("error:") || line.contains("failed") || line.contains("Refused")) {
+                        if (line.contains("Error", ignoreCase = false) ||
+                            line.contains("error:", ignoreCase = true) ||
+                            line.contains("failed", ignoreCase = true) ||
+                            line.contains("refused", ignoreCase = true) ||
+                            line.contains("could not reach", ignoreCase = true) ||
+                            line.contains("no way to the api", ignoreCase = true)
+                        ) {
                             lastErr = line
                         }
-                        // Send user-friendly progress updates
                         when {
                             line.contains("enrolling MASQUE key") -> onProgress("Enrolling MASQUE certificate…")
                             line.contains("provisioning dedicated wireguard") -> onProgress("Provisioning dedicated WireGuard identity…")
@@ -282,36 +515,36 @@ object AetherKeyManager {
             start()
         }
 
-        val completed = proc.waitFor(120, TimeUnit.SECONDS)
+        val completed = proc.waitFor(attempt.timeoutSecs, TimeUnit.SECONDS)
         if (!completed) {
             proc.destroyForcibly()
-            Log.w(TAG, "Registration process timed out after 120s")
-            onProgress("Registration process timed out")
-            return false
+            runCatching { readerThread.join(500) }
+            Log.w(TAG, "Registration attempt [${attempt.label}] timed out after ${attempt.timeoutSecs}s")
+            return AttemptOutcome(succeeded = false, timedOut = true, lastErr = lastErr)
         }
 
         runCatching { readerThread.join(1000) }
-
         val exitCode = proc.exitValue()
-        Log.i(TAG, "Aether registration finished with exitCode=$exitCode, successSeen=$successSeen")
+        Log.i(TAG, "Attempt [${attempt.label}] finished exitCode=$exitCode successSeen=$successSeen")
 
         val filesOk = if (kind == "all") {
             getAllKeysStatus(context).count { it.isPresent } >= 2
         } else {
-            hasKeysFor(context, kind)
+            val required = requiredFilesForProtocol(
+                when (kind) {
+                    "gool-classic" -> "gool"
+                    "gool" -> "wom"
+                    else -> kind
+                }
+            )
+            required.all { parseIdentity(File(context.filesDir, it)) != null }
         }
 
         return if (exitCode == 0 || successSeen || filesOk) {
             onProgress("Cloudflare WARP credentials verified ✓")
-            true
+            AttemptOutcome(succeeded = true, exitCode = exitCode)
         } else {
-            val friendlyErr = if (lastErr.isNotBlank()) {
-                "Key registration failed: ${lastErr.take(65)}"
-            } else {
-                "Cloudflare API unreachable (exit code: $exitCode)"
-            }
-            onProgress(friendlyErr)
-            false
+            AttemptOutcome(succeeded = false, exitCode = exitCode, lastErr = lastErr)
         }
     }
 }

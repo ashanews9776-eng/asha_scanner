@@ -35,7 +35,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -51,6 +51,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalContext
 import com.ahoura.asha_scanner_ip.core.net.SpeedTestEngine
 import com.ahoura.asha_scanner_ip.core.net.SpeedTestPhase
 import com.ahoura.asha_scanner_ip.core.guard.TunnelStatus
@@ -62,6 +63,7 @@ import com.ahoura.asha_scanner_ip.ui.theme.AccentBorder
 import com.ahoura.asha_scanner_ip.ui.theme.AccentDim
 import com.ahoura.asha_scanner_ip.ui.theme.BlueC
 import com.ahoura.asha_scanner_ip.ui.theme.BorderC
+import com.ahoura.asha_scanner_ip.ui.theme.OnAccent
 import com.ahoura.asha_scanner_ip.ui.theme.OrangeC
 import com.ahoura.asha_scanner_ip.ui.theme.RedC
 import com.ahoura.asha_scanner_ip.ui.theme.ShareTechMono
@@ -81,10 +83,17 @@ fun SpeedTestScreen(
     val s = LocalStrings.current
     val scope = rememberCoroutineScope()
 
-    // If VPN active, route speedtest through local SOCKS port (1821 / 1819)
-    val socksPort = if (TunnelStatus.isActive()) 1821 else null
-    val engine = remember { SpeedTestEngine(socksPort) }
-    val state by engine.state.collectAsState()
+    // When a tunnel is up, measure THROUGH it: this app is excluded from its
+    // own VPN, so a direct test would measure the carrier link. The port is
+    // whichever listener the live transport exposes (it used to be hardcoded
+    // to Tor's 1821, which failed for every other transport).
+    val context = LocalContext.current
+    val vpnStats by com.ahoura.asha_scanner_ip.core.vpn.VpnManager.stats.collectAsStateWithLifecycle()
+    val tunnelUp = TunnelStatus.isActive() || vpnStats.status.isConnected
+    val socksPort = remember(tunnelUp) { if (tunnelUp) com.ahoura.asha_scanner_ip.core.vpn.VpnManager.activeSocksPort(context) else null }
+    val measuresDirect = tunnelUp && socksPort == null
+    val engine = remember(socksPort) { SpeedTestEngine(socksPort) }
+    val state by engine.state.collectAsStateWithLifecycle()
 
     DisposableEffect(engine) {
         onDispose {
@@ -112,6 +121,14 @@ fun SpeedTestScreen(
             fontSize = 11.sp,
             modifier = Modifier.padding(bottom = 12.dp)
         )
+        if (measuresDirect) {
+            Text(
+                text = s.speedTestDirectNote,
+                color = OrangeC,
+                fontSize = 11.sp,
+                modifier = Modifier.padding(bottom = 12.dp)
+            )
+        }
 
         // Main Speed Gauge Display
         Box(
@@ -318,9 +335,9 @@ fun SpeedTestScreen(
                     .fillMaxWidth()
                     .height(48.dp)
             ) {
-                Icon(Icons.Default.Speed, null, tint = Color.Black, modifier = Modifier.size(18.dp))
+                Icon(Icons.Default.Speed, null, tint = OnAccent, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
-                Text(s.startSpeedTest, color = Color.Black, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                Text(s.startSpeedTest, color = OnAccent, fontWeight = FontWeight.Bold, fontSize = 13.sp)
             }
         }
 

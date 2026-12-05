@@ -3,6 +3,7 @@ package com.ahoura.asha_scanner_ip.core.validator
 import android.content.Context
 import android.util.Log
 import com.ahoura.asha_scanner_ip.core.guard.ConnectionLog
+import com.ahoura.asha_scanner_ip.core.guard.LogRedactor
 import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
@@ -28,6 +29,18 @@ object XrayProcessManager {
 
     @Volatile
     private var logThread: Thread? = null
+
+    @Volatile
+    private var appContext: Context? = null
+
+    /** See AetherCliProcessManager: lets stop() cancel a start without sharing its lock. */
+    private val stopSeq = java.util.concurrent.atomic.AtomicInteger(0)
+
+    @Volatile
+    private var stoppingProcess: Process? = null
+
+    @Volatile
+    private var activeConfig: File? = null
 
     @Volatile
     var lastError: String = ""
@@ -94,6 +107,10 @@ object XrayProcessManager {
     @Synchronized
     fun start(context: Context, configJson: String, socksPort: Int = DEFAULT_SOCKS_PORT): Boolean {
         stop()
+        awaitPreviousExit()
+        val mySeq = stopSeq.get()
+        appContext = context.applicationContext
+        synchronized(recentOutput) { recentOutput.clear() }
         unpackGeoAssets(context)
 
         val bin = binary(context)
@@ -107,7 +124,11 @@ object XrayProcessManager {
             runCatching { bin.setExecutable(true) }
         }
 
-        val configFile = File(context.filesDir, "xray_custom.json")
+        // One file per start, so the previous session's reaper deleting ITS
+        // config can never remove the one this start just wrote.
+        runCatching { File(context.filesDir, "xray_custom.json").delete() } // pre-fix name
+        val configFile = File(context.filesDir, "xray_custom_$mySeq.json")
+        activeConfig = configFile
         try {
             configFile.writeText(configJson)
         } catch (e: Exception) {
@@ -128,35 +149,45 @@ object XrayProcessManager {
         } catch (e: Exception) {
             lastError = "Could not start xray: ${e.message}"
             Log.e(TAG, lastError, e)
+            runCatching { configFile.delete() }
             return false
         }
 
         process = proc
         running.set(true)
+        if (stopSeq.get() != mySeq) {
+            stop()
+            lastError = "xray start cancelled"
+            return false
+        }
 
         logThread = Thread({
             try {
                 BufferedReader(InputStreamReader(proc.inputStream)).forEachLine { line ->
                     if (line.isNotBlank() && !isNoise(line)) {
-                        Log.d(TAG, line)
-                        noteOutput(line)
-                        ConnectionLog.record("$TAG $line")
+                        val redacted = LogRedactor.redact(line)
+                        Log.d(TAG, redacted)
+                        noteOutput(redacted)
+                        ConnectionLog.record("$TAG $redacted")
                     }
                 }
             } catch (_: Exception) {
             }
         }, "xray-log").apply { isDaemon = true }.also { it.start() }
 
-        // Wait up to 3 seconds for the SOCKS port to accept
-        val deadline = System.currentTimeMillis() + 3_000L
+        // Wait up to 8 seconds for the SOCKS port to accept
+        val deadline = System.currentTimeMillis() + 8_000L
         var accepts = false
         while (System.currentTimeMillis() < deadline) {
+            if (stopSeq.get() != mySeq) {
+                lastError = "xray start cancelled"
+                return false
+            }
             if (!proc.isAlive) {
-                // The core printed why it refused the config — drain the log
-                // thread and surface it, or the reason dies with the pipe.
                 runCatching { logThread?.join(800) }
                 lastError = "xray exited: ${recentOutputText()}"
                 running.set(false)
+                runCatching { configFile.delete() }
                 return false
             }
             if (portAccepts(socksPort, 200)) {
@@ -190,19 +221,39 @@ object XrayProcessManager {
         false
     }
 
-    @Synchronized
+    /** Non-blocking and lock-free: safe to call from the main thread. */
     fun stop() {
+        stopSeq.incrementAndGet()
         running.set(false)
-        process?.let { proc ->
-            try {
-                proc.destroy()
-                if (!proc.waitFor(2, TimeUnit.SECONDS)) {
-                    proc.destroyForcibly()
-                }
-            } catch (_: Exception) {
-            }
-        }
+        val proc = process
         process = null
         logThread = null
+        val config = activeConfig
+        activeConfig = null
+        if (proc != null) {
+            stoppingProcess = proc
+            runCatching { proc.destroy() }
+        }
+        Thread({
+            try {
+                if (proc != null && !proc.waitFor(2, TimeUnit.SECONDS)) proc.destroyForcibly()
+            } catch (_: Exception) {
+            }
+            // The config holds the user's credentials; delete it once the
+            // process can no longer need it.
+            runCatching { config?.delete() }
+        }, "xray-stop").apply { isDaemon = true }.start()
+    }
+
+    private fun awaitPreviousExit() {
+        val prev = stoppingProcess ?: return
+        try {
+            if (!prev.waitFor(2, TimeUnit.SECONDS)) {
+                prev.destroyForcibly()
+                prev.waitFor(1, TimeUnit.SECONDS)
+            }
+        } catch (_: Exception) {
+        }
+        if (stoppingProcess === prev) stoppingProcess = null
     }
 }

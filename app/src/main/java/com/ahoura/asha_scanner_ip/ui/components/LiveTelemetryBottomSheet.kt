@@ -34,7 +34,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -63,6 +63,7 @@ import com.ahoura.asha_scanner_ip.ui.theme.BorderC
 import com.ahoura.asha_scanner_ip.ui.theme.OrangeC
 import com.ahoura.asha_scanner_ip.ui.theme.RedC
 import com.ahoura.asha_scanner_ip.ui.theme.ShareTechMono
+import com.ahoura.asha_scanner_ip.ui.theme.SurfaceAltC
 import com.ahoura.asha_scanner_ip.ui.theme.SurfaceC
 import com.ahoura.asha_scanner_ip.ui.theme.TextMutedC
 import com.ahoura.asha_scanner_ip.ui.theme.TextPrimaryC
@@ -91,14 +92,14 @@ fun LiveTelemetryBottomSheet(
     val haptic = LocalHapticFeedback.current
     val clipboard = LocalClipboardManager.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val stepsStatus by ConnectionStepsStore.status.collectAsState()
+    val stepsStatus by ConnectionStepsStore.status.collectAsStateWithLifecycle()
 
     var copiedToast by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = Color(0xFF0D0F14),
+        containerColor = SurfaceC,
         contentColor = TextPrimaryC,
         dragHandle = null,
     ) {
@@ -217,7 +218,7 @@ fun LiveTelemetryBottomSheet(
                     .fillMaxWidth()
                     .heightIn(min = 180.dp, max = 280.dp)
                     .clip(RoundedCornerShape(8.dp))
-                    .background(Color(0xFF07090C))
+                    .background(SurfaceAltC)
                     .border(0.5.dp, BorderC, RoundedCornerShape(8.dp))
                     .padding(10.dp)
             ) {

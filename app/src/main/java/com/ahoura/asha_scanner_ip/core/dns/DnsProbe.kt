@@ -23,14 +23,19 @@ object DnsProbe {
     enum class ResolverCategory {
         ANTI_SANCTION,
         GLOBAL,
+        SECURE_DOH,
         CUSTOM,
     }
 
-    /** A resolver entry from the bundled list or user additions. */
+    /** A resolver entry from the curated list, providers catalog, or user additions. */
     data class ResolverDef(
         val name: String,
         val ip: String,
         val category: ResolverCategory = ResolverCategory.GLOBAL,
+        val secondaryIp: String? = null,
+        val dohUrl: String? = null,
+        val description: String? = null,
+        val website: String? = null,
     )
 
     /** Outcome of probing one resolver: best successful round-trip, if any. */
@@ -60,20 +65,44 @@ object DnsProbe {
         return trimmed.contains(':') && runCatching { InetAddress.getByName(trimmed) }.isSuccess
     }
 
-    /** Parses a line formatted as `Category|Name|IP`, `Name|IP`, or bare `IP`. */
+    /**
+     * Parses a line formatted as:
+     * - `Category|Name|IP`
+     * - `Category|Name|IP|SecondaryIP`
+     * - `Category|Name|IP|SecondaryIP|DoHUrl`
+     * - `Category|Name|IP|SecondaryIP|DoHUrl|Description`
+     * - `Category|Name|IP|SecondaryIP|DoHUrl|Description|Website`
+     * - `Name|IP`
+     * - bare `IP`
+     */
     fun parseResolverLine(line: String): ResolverDef? {
         val trimmed = line.trim()
         if (trimmed.isEmpty() || trimmed.startsWith("#")) return null
         val parts = trimmed.split('|').map { it.trim() }
-        return when (parts.size) {
-            3 -> {
-                val cat = when (parts[0].uppercase()) {
-                    "ANTI_SANCTION", "IR", "SANCTION" -> ResolverCategory.ANTI_SANCTION
-                    "CUSTOM" -> ResolverCategory.CUSTOM
-                    else -> ResolverCategory.GLOBAL
-                }
-                if (isValidIp(parts[2])) ResolverDef(name = parts[1], ip = parts[2], category = cat) else null
+        if (parts.size >= 3) {
+            val cat = when (parts[0].uppercase()) {
+                "ANTI_SANCTION", "IR", "SANCTION" -> ResolverCategory.ANTI_SANCTION
+                "SECURE_DOH", "DOH", "SECURE" -> ResolverCategory.SECURE_DOH
+                "CUSTOM" -> ResolverCategory.CUSTOM
+                else -> ResolverCategory.GLOBAL
             }
+            val primaryIp = parts[2]
+            if (!isValidIp(primaryIp)) return null
+            val secIp = parts.getOrNull(3)?.takeIf { isValidIp(it) }
+            val doh = parts.getOrNull(4)?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+            val desc = parts.getOrNull(5)?.ifBlank { null }
+            val web = parts.getOrNull(6)?.ifBlank { null }
+            return ResolverDef(
+                name = parts[1],
+                ip = primaryIp,
+                category = cat,
+                secondaryIp = secIp,
+                dohUrl = doh,
+                description = desc,
+                website = web,
+            )
+        }
+        return when (parts.size) {
             2 -> {
                 if (isValidIp(parts[1])) ResolverDef(name = parts[0], ip = parts[1], category = ResolverCategory.GLOBAL) else null
             }
@@ -86,12 +115,76 @@ object DnsProbe {
     }
 
     /**
+     * Checks if an IPv4 address string is a bogon, private, CGNAT, link-local,
+     * loopback, or Iranian ISP block page (10.10.34.34).
+     */
+    fun isBogonOrHijacked(ip: String): Boolean {
+        val parts = ip.trim().split('.').mapNotNull { it.toIntOrNull() }
+        if (parts.size != 4) return true
+        val (a, b) = parts[0] to parts[1]
+        // 0.0.0.0/8, 10.0.0.0/8 (including 10.10.34.34), 127.0.0.0/8
+        if (a == 0 || a == 10 || a == 127) return true
+        // 192.168.0.0/16
+        if (a == 192 && b == 168) return true
+        // 172.16.0.0/12
+        if (a == 172 && b in 16..31) return true
+        // 100.64.0.0/10 (CGNAT)
+        if (a == 100 && b in 64..127) return true
+        // 169.254.0.0/16 (Link-local)
+        if (a == 169 && b == 254) return true
+        return false
+    }
+
+    /**
+     * Extracts all resolved IPv4 (A record) IP addresses from a valid DNS response packet.
+     */
+    fun extractARecords(packet: ByteArray, expectedId: Int): List<String> {
+        if (packet.size < 12) return emptyList()
+        val id = ((packet[0].toInt() and 0xFF) shl 8) or (packet[1].toInt() and 0xFF)
+        if (id != expectedId) return emptyList()
+        val flags = ((packet[2].toInt() and 0xFF) shl 8) or (packet[3].toInt() and 0xFF)
+        if (flags and 0x8000 == 0) return emptyList() // QR != 1
+        if (flags and 0x000F != 0) return emptyList() // RCODE != 0
+        val anCount = ((packet[6].toInt() and 0xFF) shl 8) or (packet[7].toInt() and 0xFF)
+        if (anCount <= 0) return emptyList()
+        var i = 12
+        val qdCount = ((packet[4].toInt() and 0xFF) shl 8) or (packet[5].toInt() and 0xFF)
+        repeat(qdCount) {
+            i = skipName(packet, i)
+            i += 4
+        }
+        val ips = mutableListOf<String>()
+        repeat(anCount) {
+            i = skipName(packet, i)
+            if (i + 10 > packet.size) return ips
+            val type = ((packet[i].toInt() and 0xFF) shl 8) or (packet[i + 1].toInt() and 0xFF)
+            val rdLength = ((packet[i + 8].toInt() and 0xFF) shl 8) or (packet[i + 9].toInt() and 0xFF)
+            i += 10
+            if (type == 1 && rdLength == 4 && i + 4 <= packet.size) {
+                val ipStr = "${packet[i].toInt() and 0xFF}.${packet[i + 1].toInt() and 0xFF}.${packet[i + 2].toInt() and 0xFF}.${packet[i + 3].toInt() and 0xFF}"
+                ips.add(ipStr)
+            }
+            i += rdLength
+        }
+        return ips
+    }
+
+    /**
      * Build a single-question A query. Layout:
      * `id[2] | flags=0x0100 (RD) | qdcount=1 | an/ns/arcount=0 | QNAME | type=A | class=IN`
      */
     fun buildQuery(id: Int, domain: String): ByteArray {
-        val labels = domain.trim('.').split('.').filter { it.isNotEmpty() }
-        val out = ByteArray(12 + labels.sumOf { it.length + 1 } + 1 + 4)
+        val cleaned = domain.trim()
+            .removePrefix("https://")
+            .removePrefix("http://")
+            .substringBefore('/')
+            .substringBefore(':')
+            .trim('.')
+        val labels = cleaned.split('.')
+            .filter { it.isNotEmpty() }
+            .map { it.take(63) }
+        val encodedLabels = labels.map { it.toByteArray(Charsets.US_ASCII) }
+        val out = ByteArray(12 + encodedLabels.sumOf { it.size + 1 } + 1 + 4)
         var i = 0
         out[i++] = (id ushr 8).toByte()
         out[i++] = id.toByte()
@@ -101,8 +194,7 @@ object DnsProbe {
         out[i++] = 0x00; out[i++] = 0x00   // ancount = 0
         out[i++] = 0x00; out[i++] = 0x00   // nscount = 0
         out[i++] = 0x00; out[i++] = 0x00   // arcount = 0
-        for (label in labels) {
-            val bytes = label.toByteArray(Charsets.US_ASCII)
+        for (bytes in encodedLabels) {
             out[i++] = bytes.size.toByte()
             System.arraycopy(bytes, 0, out, i, bytes.size)
             i += bytes.size
@@ -179,11 +271,15 @@ object DnsProbe {
             val addr = runCatching { InetAddress.getByName(resolver.ip) }.getOrNull() ?: break
             val recv = DatagramPacket(ByteArray(512), 512)
             val startedNs = System.nanoTime()
+            val deadlineMs = System.currentTimeMillis() + timeoutMs
             DatagramSocket().use { socket ->
                 runCatching {
                     socket.soTimeout = timeoutMs
                     socket.send(DatagramPacket(query, query.size, addr, port))
                     while (true) {
+                        val remaining = (deadlineMs - System.currentTimeMillis()).toInt()
+                        if (remaining <= 0) break
+                        socket.soTimeout = remaining
                         socket.receive(recv)
                         if (isAnswer(recv.data.copyOf(recv.length), id)) {
                             val ms = (System.nanoTime() - startedNs) / 1_000_000

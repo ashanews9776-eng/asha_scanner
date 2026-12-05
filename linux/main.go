@@ -130,7 +130,7 @@ func handleCLI() {
 			tui.PrintResultsTable(results)
 			if cfg.Proxy != nil {
 				fmt.Println(tui.CyanBright + " [VLESS/TROJAN READY CONFIGS]:" + tui.Reset)
-				fmt.Print(scanner.ExportConfigs(results[:3], cfg.Proxy))
+				fmt.Print(scanner.ExportConfigs(firstN(results, 3), cfg.Proxy))
 			}
 		}
 
@@ -149,6 +149,7 @@ func handleCLI() {
 		proxyLink := fs.String("proxy", "", "VLESS / Trojan proxy configuration link")
 		bypassIran := fs.Bool("bypass-iran", true, "Route Iranian websites outside the VPN tunnel")
 		killSwitch := fs.Bool("killswitch", false, "Enable firewall killswitch")
+		protocol := fs.String("protocol", "", "Transport: pow, masque, wireguard, gool, mim, wom, psiphon, tor, custom (default: custom when -proxy is given, otherwise pow)")
 
 		_ = fs.Parse(os.Args[2:])
 
@@ -167,9 +168,10 @@ func handleCLI() {
 			}
 			opts.Proxy = p
 		}
+		opts.Protocol = vpnProtocol(*protocol, opts.Proxy != nil)
 
 		mgr := vpn.NewManager(opts)
-		fmt.Println(" [VPN] Establishing system VPN tunnel...")
+		fmt.Printf(" [VPN] Establishing system VPN tunnel (%s)...\n", opts.Protocol)
 		if err := mgr.Connect(); err != nil {
 			fmt.Printf(" [ERROR] Failed to connect: %v\n", err)
 			os.Exit(1)
@@ -212,7 +214,7 @@ func printHelp() {
    scan     Execute Cloudflare IP scan
             Flags: -count 500 -workers 50 -mode http -speedtest -proxy "vless://..." -out table|csv|json
    vpn      Connect system VPN using a clean IP and/or proxy config
-            Flags: -clean-ip 104.16.x.x -proxy "vless://..." -bypass-iran -killswitch
+            Flags: -clean-ip 104.16.x.x -proxy "vless://..." -protocol custom|pow|masque|... -bypass-iran -killswitch
    serve    Launch local Cyberpunk Web Dashboard
             Flags: -port 8080
 
@@ -335,7 +337,7 @@ func runCustomScan(reader *bufio.Reader) {
 		tui.PrintResultsTable(results)
 		if cfg.Proxy != nil {
 			fmt.Println(tui.CyanBright + " Ready-to-use Proxy Links with Clean IP:" + tui.Reset)
-			fmt.Print(scanner.ExportConfigs(results[:3], cfg.Proxy))
+			fmt.Print(scanner.ExportConfigs(firstN(results, 3), cfg.Proxy))
 		}
 	}
 }
@@ -426,11 +428,11 @@ func runColoDiscovery() {
 }
 
 func runVpnConnect(reader *bufio.Reader) {
-	fmt.Print("\n Enter Clean IP (or press Enter to auto-scan first): ")
+	fmt.Print("\n Enter Clean IP (optional, press Enter to skip): ")
 	ipInput, _ := reader.ReadString('\n')
 	cleanIP := strings.TrimSpace(ipInput)
 
-	fmt.Print(" Enter VLESS or Trojan config link: ")
+	fmt.Print(" Enter VLESS or Trojan config link (press Enter to use Asha PoW instead): ")
 	linkInput, _ := reader.ReadString('\n')
 	link := strings.TrimSpace(linkInput)
 
@@ -444,9 +446,10 @@ func runVpnConnect(reader *bufio.Reader) {
 		}
 		opts.Proxy = p
 	}
+	opts.Protocol = vpnProtocol("", opts.Proxy != nil)
 
 	mgr := vpn.NewManager(opts)
-	fmt.Println(" [VPN] Connecting... (requires sudo for TUN device creation)")
+	fmt.Printf(" [VPN] Connecting via %s... (requires sudo for TUN device creation)\n", opts.Protocol)
 	if err := mgr.Connect(); err != nil {
 		fmt.Printf(" [ERROR] %v\n", err)
 		return
@@ -457,4 +460,27 @@ func runVpnConnect(reader *bufio.Reader) {
 	_, _ = reader.ReadString('\n')
 	mgr.Disconnect()
 	fmt.Println(" [VPN] Disconnected.")
+}
+
+// vpnProtocol picks the backend. A VLESS/Trojan link only makes sense on the
+// xray ("custom") backend; before this, the default "pow" protocol silently
+// sent every -proxy session through Aether and the link was never used.
+func vpnProtocol(requested string, hasProxy bool) string {
+	requested = strings.ToLower(strings.TrimSpace(requested))
+	if requested != "" {
+		return requested
+	}
+	if hasProxy {
+		return "custom"
+	}
+	return "pow"
+}
+
+// firstN returns at most n leading results; slicing results[:3] directly
+// panicked whenever a scan found fewer than three IPs.
+func firstN(results []scanner.ScanResult, n int) []scanner.ScanResult {
+	if len(results) < n {
+		return results
+	}
+	return results[:n]
 }

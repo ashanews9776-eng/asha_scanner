@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/ashanews9776-eng/asha_scanner/linux/pkg/parser"
@@ -59,13 +58,21 @@ type Manager struct {
 	opts       TunnelOptions
 	status     TunnelStatus
 	activeCmd  *exec.Cmd
+	activeDone chan error
 	tun2socks  *exec.Cmd
+	tunDone    chan error
 	ks         KillSwitch
 	gwInfo     *DefaultGatewayInfo
 	configFile string
-	mu         sync.Mutex
-	startTime  time.Time
-	Message    string
+	// What setupSystemRouting actually created, so teardown undoes exactly
+	// that and nothing else.
+	tunUp         bool
+	routesUp      bool
+	bypassApplied bool
+	gnomeProxySet bool
+	mu            sync.Mutex
+	startTime     time.Time
+	Message       string
 	// last 20 lines of the aether core's output, for honest error reports.
 	coreOutput []string
 }
@@ -102,7 +109,12 @@ func (m *Manager) Status() (TunnelStatus, time.Duration) {
 }
 
 // SocksPort exposes the active local SOCKS port for telemetry probes.
+// The aether-family backends serve on their own fixed port (10822), not the
+// generic option value — telemetry must probe whichever is actually live.
 func (m *Manager) SocksPort() int {
+	if m.isAetherProtocol(m.opts.Protocol) {
+		return 10822
+	}
 	return m.opts.SocksPort
 }
 
@@ -121,11 +133,16 @@ func FindBinary(name string) string {
 
 	candidates := []string{
 		filepath.Join(execDir, "bin", name),
+		filepath.Join(execDir, "bin", "pt", name), // bundled pluggable transports
+		filepath.Join(execDir, "pt", name),
 		filepath.Join(execDir, name),
 		filepath.Join("linux/bin", name),
+		filepath.Join("linux/bin/pt", name),
 		filepath.Join("./bin", name),
+		filepath.Join("./bin/pt", name),
 		filepath.Join("./", name),
 		filepath.Join("/usr/local/bin", name),
+		filepath.Join("/usr/local/bin/pt", name),
 		filepath.Join("/usr/bin", name),
 	}
 
@@ -177,44 +194,119 @@ func (m *Manager) Connect() error {
 		// Launch Aether CLI Core
 		aetherBin := FindBinary("aether")
 		if aetherBin == "" {
-			m.status = StatusError
+			m.setStatus(StatusError)
 			return fmt.Errorf("aether binary not found. Please run: cd linux && make build")
 		}
 
 		socksTargetPort = 10822
 		proto := strings.ToLower(m.opts.Protocol)
-		if proto == "pow" || proto == "aether24" {
-			proto = "wireguard"
+
+		// Persistent identity location — /tmp is wiped on reboot, which would
+		// force re-registration on every boot.
+		configDir, cfgErr := os.UserConfigDir()
+		if cfgErr != nil || configDir == "" {
+			configDir = filepath.Join(os.Getenv("HOME"), ".local", "share")
 		}
+		configDir = filepath.Join(configDir, "asha-scanner")
+		_ = os.MkdirAll(configDir, 0o700)
+		idFile := filepath.Join(configDir, "uac-pow.toml")
 
-		tempDir := os.TempDir()
-		idFile := filepath.Join(tempDir, "aether-identity.toml")
-
+		// ── Per-transport CLI mapping (v2.4.0 flags) ──────────────────────
+		// tun2socks always dials socksTargetPort (10822); each transport is
+		// arranged so its EXIT proxy listens there:
+		//   pow      → psiphon chain served on --psiphon-bind 10822; the
+		//              warp-side proxy moves to 10823 to free the port
+		//   psiphon  → --psiphon-only: the --bind proxy IS plain psiphon
+		//   tor      → --tor-only: the --bind proxy IS plain tor
+		//   else     → the tunnel proxy on --bind
+		warpBind := fmt.Sprintf("127.0.0.1:%d", socksTargetPort+1)
 		args := []string{
 			"--bind", fmt.Sprintf("127.0.0.1:%d", socksTargetPort),
-			"--protocol", proto,
-			"--turbo",
-			"-4",
 			"--config", idFile,
 			"--log-level", "warning",
+			"--scan", "balanced",
+			// Iran resets a whole ClientHello whose SNI ends in
+			// cloudflareclient.com — fragmentation fixes both the h2 transport
+			// and the WARP API registration, whatever the transport. The
+			// post-quantum-first groups mirror the PattNG registration set.
+			"--fragment",
+			"--tls-groups", "X25519MLKEM768:X25519:P-256:P-384",
 		}
 
+		switch proto {
+		case "pow", "aether24":
+			// Asha PoW = warp → psiphon chain in ONE process (the core does
+			// the chain internally; no separate outer-leg plumbing needed).
+			// --wg makes the tunnel hop classic WireGuard on the uac-pow
+			// identity, matching the Android PoW implementation.
+			args = append(args, "--wg", "--psiphon",
+				"--bind", warpBind,
+				"--psiphon-bind", fmt.Sprintf("127.0.0.1:%d", socksTargetPort))
+		case "psiphon":
+			args = append(args, "--psiphon-only")
+		case "tor":
+			args = append(args, "--tor-only")
+		case "masque":
+			args = append(args, "--masque")
+		case "wireguard", "wg":
+			args = append(args, "--wg")
+		case "gool":
+			args = append(args, "--gool")
+		case "mim":
+			args = append(args, "--mim")
+		case "wom":
+			// WOM = wg over masque = gool in the CLI's terms.
+			args = append(args, "--gool")
+		default:
+			args = append(args, "--masque")
+		}
+
+		// Bundled helper binaries: the core searches next to itself, ./pt and
+		// PATH — the explicit flag beats all three whatever the layout.
+		if psiphonBin := FindBinary("psiphon-tunnel-core"); psiphonBin != "" &&
+			(proto == "pow" || proto == "aether24" || proto == "psiphon") {
+			args = append(args, "--psiphon-bin", psiphonBin,
+				"--psiphon-dir", filepath.Join(configDir, "psiphon"))
+		}
+		if proto == "tor" {
+			if lyrebirdBin := FindBinary("lyrebird"); lyrebirdBin != "" {
+				args = append(args, "--tor-pt", "lyrebird="+lyrebirdBin)
+			}
+			args = append(args, "--tor-dir", filepath.Join(configDir, "tor"))
+		}
+
+		// ── WARP peer selection (tunnel transports only) ───────────────────
+		// The v2.4.0 core scans ~297 gateways and picks the best endpoint —
+		// a scanned clean HTTPS IP is NOT a WARP UDP endpoint and would break
+		// the handshake. Only pass --peer when CleanIP is a genuine
+		// WARP-range endpoint, and never for the tunnel-less modes.
 		peer := m.opts.CleanIP
 		if peer != "" {
 			if !strings.Contains(peer, ":") {
 				peer += ":2408"
 			}
 			if err := validatePeer(peer); err != nil {
-				m.status = StatusError
+				m.setStatus(StatusError)
 				return fmt.Errorf("invalid clean IP: %w", err)
 			}
-			args = append(args, "--peer", peer)
-		} else {
-			args = append(args, "--peer", "162.159.192.1:2408")
+			if !isWarpPeerEndpoint(peer) {
+				peer = "" // not a WARP endpoint — drop it, the core scans
+			}
+		}
+		switch proto {
+		case "pow", "aether24", "wireguard", "wg", "masque", "gool", "mim", "wom":
+			if peer != "" {
+				args = append(args, "--peer", peer)
+			}
 		}
 
+		// Core-side DNS: keeps domain resolution inside the tunnel even when
+		// the system resolver path is unreliable (see route-up DNS handling).
+		args = append(args, "--dns", "1.1.1.1,8.8.8.8")
+
 		// #nosec G204 — bundled binary, args built internally (peer whitelisted)
-		cmd := &exec.Cmd{Path: aetherBin, Args: args}
+		// Args[0] is the program name; without it "--bind" was swallowed.
+		cmd := &exec.Cmd{Path: aetherBin, Args: append([]string{aetherBin}, args...)}
 		// Capture the core's output: when the tunnel never comes up (a failed
 		// registration, a refused peer), the reason is in these lines and
 		// nowhere else — without them the error report is empty.
@@ -240,24 +332,30 @@ func (m *Manager) Connect() error {
 		}
 
 		if err := cmd.Start(); err != nil {
-			m.status = StatusError
+			m.setStatus(StatusError)
 			return fmt.Errorf("failed to start aether core: %w", err)
 		}
+		doneCh := make(chan error, 1)
+		go func() { doneCh <- cmd.Wait() }()
 		m.mu.Lock()
 		m.activeCmd = cmd
+		m.activeDone = doneCh
 		m.mu.Unlock()
 
+	} else if strings.EqualFold(m.opts.Protocol, "shard") {
+		m.setStatus(StatusError)
+		return fmt.Errorf("SHARD is not available in the Linux edition yet — use Custom Proxy with a VLESS/Trojan link, or Asha PoW")
 	} else {
 		// Launch Xray Core for VLESS / Trojan / Custom Proxy
 		xrayBin := FindBinary("xray")
 		if xrayBin == "" {
-			m.status = StatusError
+			m.setStatus(StatusError)
 			return fmt.Errorf("xray binary not found. Please run: cd linux && make build")
 		}
 
 		cfgPath, err := m.writeXrayConfig()
 		if err != nil {
-			m.status = StatusError
+			m.setStatus(StatusError)
 			return fmt.Errorf("xray config generation failed: %w", err)
 		}
 		m.mu.Lock()
@@ -267,11 +365,14 @@ func (m *Manager) Connect() error {
 		// #nosec G204 — bundled binary, config written internally
 		cmd := &exec.Cmd{Path: xrayBin, Args: []string{xrayBin, "run", "-c", cfgPath}}
 		if err := cmd.Start(); err != nil {
-			m.status = StatusError
+			m.setStatus(StatusError)
 			return fmt.Errorf("failed to start xray process: %w", err)
 		}
+		doneCh := make(chan error, 1)
+		go func() { doneCh <- cmd.Wait() }()
 		m.mu.Lock()
 		m.activeCmd = cmd
+		m.activeDone = doneCh
 		m.mu.Unlock()
 	}
 
@@ -279,29 +380,53 @@ func (m *Manager) Connect() error {
 	// is load-bearing: a dead SOCKS backend plus TUN routes equals a total
 	// system blackout with a green CONNECTED UI — the worst failure shape.
 	// The core's own last output lines are reported so the user sees WHY.
-	// A fresh identity file means the core must REGISTER before the SOCKS
-	// listener comes up — that takes tens of seconds on a filtered carrier.
-	// Wait up to 45s while the process is alive; fail immediately if it dies.
+	// Aether opens its SOCKS listener only after registration + gateway scan
+	// (see the deadline below); xray binds instantly. In both cases the wait
+	// continues while the process is alive and bails out early if it dies.
 	socksReady := false
+	// Aether-family transports open their SOCKS listener only AFTER
+	// registration + gateway scan; --scan balanced runs with a 120s budget,
+	// so the wait must cover registration (tens of seconds on a filtered
+	// carrier) plus the whole scan. 45s killed working connects mid-scan —
+	// the exact "stuck at connecting" report. Xray opens instantly.
 	probeDeadline := time.Now().Add(45 * time.Second)
+	if isAetherFamily {
+		probeDeadline = time.Now().Add(170 * time.Second)
+	}
+	m.mu.Lock()
+	coreDone := m.activeDone
+	m.mu.Unlock()
 	for time.Now().Before(probeDeadline) {
+		if checkCancelled() {
+			break
+		}
 		if probeSocks5Once(socksTargetPort) {
 			socksReady = true
 			break
 		}
-		m.mu.Lock()
-		cmd := m.activeCmd
-		m.mu.Unlock()
-		if cmd == nil || cmd.Process == nil || cmd.Process.Signal(syscall.Signal(0)) != nil {
-			break // the core itself exited — waiting is pointless
+		if coreDone == nil {
+			break
+		}
+		select {
+		case <-coreDone:
+			// Core exited immediately (reaped by Wait goroutine — no zombie!).
+			coreDone = nil
+		default:
+		}
+		if coreDone == nil {
+			break
 		}
 		time.Sleep(500 * time.Millisecond)
+	}
+	if checkCancelled() {
+		m.cleanupProcesses()
+		return nil
 	}
 	if !socksReady {
 		m.mu.Lock()
 		tail := strings.Join(m.coreOutput, " | ")
 		m.mu.Unlock()
-		m.status = StatusError
+		m.setStatus(StatusError)
 		m.cleanupProcesses()
 		if tail != "" {
 			return fmt.Errorf("VPN core did not come up: %s", tail)
@@ -317,7 +442,7 @@ func (m *Manager) Connect() error {
 	m.mu.Lock()
 	m.Message = "Establishing tunnel…"
 	m.mu.Unlock()
-	if !tunnelUpThroughSocks(socksTargetPort, 75*time.Second) {
+	if !tunnelUpThroughSocks(socksTargetPort, 75*time.Second, checkCancelled) {
 		m.mu.Lock()
 		cancelled := m.status == StatusDisconnected
 		tail := strings.Join(m.coreOutput, " | ")
@@ -326,7 +451,7 @@ func (m *Manager) Connect() error {
 			m.cleanupProcesses()
 			return nil
 		}
-		m.status = StatusError
+		m.setStatus(StatusError)
 		m.cleanupProcesses()
 		if tail != "" {
 			return fmt.Errorf("tunnel did not carry traffic: %s", tail)
@@ -342,113 +467,39 @@ func (m *Manager) Connect() error {
 		return nil
 	}
 
-	// Honour a disconnect that raced this connect.
+	// 3. Configure Network Routing (TUN vs Desktop System Proxy)
+	proxyIP := routableProxyIP(m.opts)
+	tunConfigured := false
+	if m.opts.SystemVpnMode {
+		tunConfigured = m.setupSystemRouting(socksTargetPort, proxyIP, checkCancelled)
+	}
+
+	// A disconnect that landed while routing was being built must win: undo
+	// whatever this goroutine managed to set up and report nothing.
 	if checkCancelled() {
+		m.teardownSystemRouting(proxyIP)
 		m.cleanupProcesses()
 		return nil
 	}
 
-	// 3. Configure Network Routing (TUN vs Desktop System Proxy)
-	tunConfigured := false
-	if m.opts.SystemVpnMode {
-		if err := runHelperBounded(90*time.Second, "tun-up", m.opts.TunDevice, "10.0.0.2/24", userOwner()); err == nil {
-			tun2socksBin := FindBinary("tun2socks")
-			if tun2socksBin != "" {
-				tunArgs := []string{
-					"-device", m.opts.TunDevice,
-					"-proxy", fmt.Sprintf("socks5://127.0.0.1:%d", socksTargetPort),
-					"-loglevel", "warn",
-				}
-				// #nosec G204 — bundled binary, internal args
-				tCmd := &exec.Cmd{Path: tun2socksBin, Args: tunArgs}
-				if err := tCmd.Start(); err == nil {
-					m.tun2socks = tCmd
-					// Start() only proves the process spawned. Give it a
-					// moment, then confirm it is STILL alive — a tun2socks
-					// that died at TUN-attach turns the /1 routes into a
-					// total system blackout while the UI shows CONNECTED.
-					time.Sleep(900 * time.Millisecond)
-					alive := tCmd.Process != nil &&
-						tCmd.Process.Signal(syscall.Signal(0)) == nil
-					tunConfigured = alive
-				}
-			}
-
-			proxyIP := m.opts.CleanIP
-			if proxyIP == "" && m.opts.Proxy != nil {
-				proxyIP = m.opts.Proxy.Address
-			}
-
-			if tunConfigured {
-				if err := runHelperBounded(120*time.Second, "route-up", m.opts.TunDevice, proxyIP, gwIP(m.gwInfo), gwDev(m.gwInfo)); err != nil {
-					// Without the /1 routes there is no VPN at all — saying
-					// TUN Mode here would be a lie. Tear the half-setup down
-					// and fall through to the GNOME proxy fallback.
-					tunConfigured = false
-					TeardownTunInterface(m.opts.TunDevice)
-					if m.tun2socks != nil && m.tun2socks.Process != nil {
-						_ = m.tun2socks.Process.Kill()
-						m.tun2socks = nil
-					}
-				}
-			}
-
-			if tunConfigured {
-				if m.opts.BypassIran && m.gwInfo != nil {
-					_, _ = ApplyIranBypassRoutes(m.gwInfo)
-				}
-
-				if m.opts.KillSwitch {
-					_ = m.ks.Enable(proxyIP, m.opts.TunDevice)
-				}
-
-				// ── End-to-end proof ─────────────────────────────────────
-				// The routes claim every packet enters asha0, but only a real
-				// dial from THIS process (whose traffic follows the system
-				// table) proves the whole chain works: TUN → tun2socks →
-				// core → exit. If the proof fails, the honest outcome is to
-				// tear the TUN down and fall back to the desktop proxy —
-				// never a green CONNECTED over a blackholed system.
-				verified := false
-				for attempt := 0; attempt < 2 && !verified; attempt++ {
-					conn, derr := net.DialTimeout("tcp", "1.1.1.1:443", 5*time.Second)
-					if derr != nil {
-						time.Sleep(1200 * time.Millisecond)
-						continue
-					}
-					_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
-					tlsConn := tls.Client(conn, &tls.Config{InsecureSkipVerify: false, ServerName: "1.1.1.1"})
-					herr := tlsConn.Handshake()
-					_ = tlsConn.Close()
-					if herr == nil {
-						verified = true
-					} else {
-						time.Sleep(800 * time.Millisecond)
-					}
-				}
-
-				if !verified {
-					_ = runHelperBounded(30*time.Second, "route-down", m.opts.TunDevice, proxyIP)
-					_ = runHelperBounded(30*time.Second, "tun-down", m.opts.TunDevice)
-					if m.tun2socks != nil && m.tun2socks.Process != nil {
-						_ = m.tun2socks.Process.Kill()
-						m.tun2socks = nil
-					}
-					tunConfigured = false
-					m.mu.Lock()
-				m.Message = "TUN routing failed verification — fell back to Desktop System Proxy"
-				m.mu.Unlock()
-				}
-			}
-		}
-	}
-
 	// Graceful fallback: If TUN interface creation was not authorized, enable GNOME Desktop System Proxy!
 	if !tunConfigured {
-		_ = SetGnomeProxy(socksTargetPort, m.opts.HttpPort)
-		m.opts.SystemVpnMode = false
+		// Only xray exposes an HTTP inbound. The aether family serves SOCKS
+		// alone, so pointing GNOME's HTTP/HTTPS proxy at the xray port would
+		// send browsers to a port nothing listens on.
+		httpPort := m.opts.HttpPort
+		if isAetherFamily {
+			httpPort = 0
+		}
+		gnomeErr := SetGnomeProxy(socksTargetPort, httpPort)
 		m.mu.Lock()
-		m.Message = fmt.Sprintf("Connected (GNOME Desktop System Proxy on 127.0.0.1:%d)", socksTargetPort)
+		m.opts.SystemVpnMode = false
+		m.gnomeProxySet = gnomeErr == nil
+		if gnomeErr == nil {
+			m.Message = fmt.Sprintf("Connected (GNOME Desktop System Proxy on 127.0.0.1:%d)", socksTargetPort)
+		} else {
+			m.Message = fmt.Sprintf("Connected (SOCKS5 proxy on 127.0.0.1:%d — set it in your apps)", socksTargetPort)
+		}
 		m.mu.Unlock()
 	} else {
 		m.mu.Lock()
@@ -457,15 +508,192 @@ func (m *Manager) Connect() error {
 	}
 
 	m.mu.Lock()
+	if m.status == StatusDisconnected {
+		// Disconnected between the check above and here.
+		m.mu.Unlock()
+		m.teardownSystemRouting(proxyIP)
+		m.cleanupProcesses()
+		return nil
+	}
 	m.status = StatusConnected
 	m.startTime = time.Now()
 	m.mu.Unlock()
 	return nil
 }
 
+// routableProxyIP is the address pinned via the physical gateway so the core's
+// own connection to its server never loops back into the TUN.
+func routableProxyIP(opts TunnelOptions) string {
+	proxyIP := opts.CleanIP
+	if proxyIP == "" && opts.Proxy != nil {
+		proxyIP = opts.Proxy.Address
+	}
+	if host, _, err := net.SplitHostPort(proxyIP); err == nil {
+		proxyIP = host
+	}
+	return proxyIP
+}
+
+// setupSystemRouting brings up asha0 + tun2socks + routes (+ Iran bypass and
+// kill switch when requested) and proves the chain end to end. Every piece it
+// manages to create is recorded on the manager, so teardownSystemRouting can
+// undo exactly that — including the kill switch when the proof fails and the
+// session falls back to the desktop proxy (previously the firewall stayed up
+// after disconnect and cut the machine off).
+func (m *Manager) setupSystemRouting(socksPort int, proxyIP string, cancelled func() bool) bool {
+	if cancelled() {
+		return false
+	}
+	if err := runHelperBounded(90*time.Second, "tun-up", m.opts.TunDevice, "10.0.0.2/24", userOwner()); err != nil {
+		return false
+	}
+	m.mu.Lock()
+	m.tunUp = true
+	m.mu.Unlock()
+
+	tun2socksBin := FindBinary("tun2socks")
+	if tun2socksBin == "" || cancelled() {
+		m.teardownSystemRouting(proxyIP)
+		return false
+	}
+	tunArgs := []string{
+		tun2socksBin,
+		"-device", m.opts.TunDevice,
+		"-proxy", fmt.Sprintf("socks5://127.0.0.1:%d", socksPort),
+		"-loglevel", "warn",
+	}
+	// #nosec G204 — bundled binary, internal args
+	tCmd := &exec.Cmd{Path: tun2socksBin, Args: tunArgs}
+	if err := tCmd.Start(); err != nil {
+		m.teardownSystemRouting(proxyIP)
+		return false
+	}
+	tDone := make(chan error, 1)
+	go func() { tDone <- tCmd.Wait() }()
+	m.mu.Lock()
+	m.tun2socks = tCmd
+	m.tunDone = tDone
+	m.mu.Unlock()
+	// Start() only proves the process spawned. Give it a moment, then confirm
+	// it is STILL alive — a tun2socks that died at TUN-attach turns the /1
+	// routes into a total system blackout while the UI shows CONNECTED.
+	select {
+	case <-tDone:
+		m.teardownSystemRouting(proxyIP)
+		return false
+	case <-time.After(900 * time.Millisecond):
+	}
+	if cancelled() {
+		m.teardownSystemRouting(proxyIP)
+		return false
+	}
+
+	if err := runHelperBounded(120*time.Second, "route-up", m.opts.TunDevice, proxyIP, gwIP(m.gwInfo), gwDev(m.gwInfo)); err != nil {
+		// Without the /1 routes there is no VPN at all — saying TUN Mode here
+		// would be a lie. Tear the half-setup down and fall back.
+		m.teardownSystemRouting(proxyIP)
+		return false
+	}
+	m.mu.Lock()
+	m.routesUp = true
+	m.mu.Unlock()
+
+	if m.opts.BypassIran && m.gwInfo != nil && !cancelled() {
+		_ = boundedCall(45*time.Second, "iran-bypass", func() error {
+			n, err := ApplyIranBypassRoutes(m.gwInfo)
+			if err == nil && n > 0 {
+				m.mu.Lock()
+				m.bypassApplied = true
+				m.mu.Unlock()
+			}
+			return err
+		})
+	}
+	if m.opts.KillSwitch && !cancelled() {
+		_ = boundedCall(45*time.Second, "killswitch", func() error { return m.ks.Enable(proxyIP, m.opts.TunDevice) })
+	}
+
+	// ── End-to-end proof ─────────────────────────────────────
+	// The routes claim every packet enters asha0, but only a real dial from
+	// THIS process (whose traffic follows the system table) proves the whole
+	// chain works: TUN → tun2socks → core → exit. If the proof fails, the
+	// honest outcome is to tear the TUN down (kill switch included) and fall
+	// back to the desktop proxy — never a green CONNECTED over a blackholed
+	// system.
+	verified := false
+	for attempt := 0; attempt < 2 && !verified && !cancelled(); attempt++ {
+		conn, derr := net.DialTimeout("tcp", "1.1.1.1:443", 5*time.Second)
+		if derr != nil {
+			time.Sleep(1200 * time.Millisecond)
+			continue
+		}
+		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+		tlsConn := tls.Client(conn, &tls.Config{InsecureSkipVerify: false, ServerName: "1.1.1.1"})
+		herr := tlsConn.Handshake()
+		_ = tlsConn.Close()
+		if herr == nil {
+			verified = true
+		} else {
+			time.Sleep(800 * time.Millisecond)
+		}
+	}
+	if !verified {
+		m.teardownSystemRouting(proxyIP)
+		m.mu.Lock()
+		m.Message = "TUN routing failed verification — fell back to Desktop System Proxy"
+		m.mu.Unlock()
+		return false
+	}
+	return true
+}
+
+// teardownSystemRouting undoes whatever setupSystemRouting created, in reverse
+// order. Safe to call repeatedly and from a concurrent Disconnect: each piece
+// is claimed under the lock exactly once.
+func (m *Manager) teardownSystemRouting(proxyIP string) {
+	m.mu.Lock()
+	bypass := m.bypassApplied
+	routes := m.routesUp
+	tunUp := m.tunUp
+	t2s := m.tun2socks
+	tDone := m.tunDone
+	m.bypassApplied, m.routesUp, m.tunUp, m.tun2socks, m.tunDone = false, false, false, nil, nil
+	m.mu.Unlock()
+
+	// Unconditional: Disable is a no-op unless Enable succeeded, and the
+	// firewall must never outlive the session that installed it.
+	_ = boundedCall(30*time.Second, "killswitch-off", func() error { m.ks.Disable(); return nil })
+	if bypass {
+		_ = boundedCall(30*time.Second, "iran-bypass-down", func() error { RemoveIranBypassRoutes(); return nil })
+	}
+	if routes {
+		_ = runHelperBounded(30*time.Second, "route-down", m.opts.TunDevice, proxyIP)
+	}
+	killAndWait(t2s, tDone)
+	if tunUp {
+		_ = runHelperBounded(30*time.Second, "tun-down", m.opts.TunDevice)
+	}
+}
+
+// setStatus records a status transition, except that a user's Disconnect is
+// final: a connect that fails after it must not resurrect an ERROR state.
+func (m *Manager) setStatus(st TunnelStatus) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.status == StatusDisconnected && st == StatusError {
+		return
+	}
+	m.status = st
+}
+
+// isAetherProtocol routes protocols to the Aether CLI backend. Everything
+// NOT listed here (shard, custom proxy) goes to the xray backend. Psiphon,
+// tor and mim MUST be listed — otherwise they fall into the xray branch and
+// become a blackhole, the exact "green UI, no traffic" defect.
 func (m *Manager) isAetherProtocol(p string) bool {
 	switch strings.ToLower(p) {
-	case "pow", "aether24", "masque", "wom", "wireguard", "gool":
+	case "pow", "aether24", "masque", "wom", "wireguard", "wg",
+		"gool", "mim", "psiphon", "tor":
 		return true
 	default:
 		return false
@@ -475,6 +703,37 @@ func (m *Manager) isAetherProtocol(p string) bool {
 // validatePeer rejects endpoint strings that carry anything beyond a
 // host:port pair. exec.Command passes arguments without a shell, but the
 // validation keeps hostile values out of the core's config surface anyway.
+// warpPeerCIDRs are the WARP UDP endpoint ranges (mirrors the helper's
+// CF_WARP_CIDRS — a scanned HTTPS edge IP is not a WARP endpoint).
+var warpPeerCIDRs = []string{
+	"162.159.192.0/24", "162.159.193.0/24", "162.159.195.0/24",
+	"188.114.96.0/24", "188.114.97.0/24", "188.114.98.0/24", "188.114.99.0/24",
+}
+
+// isWarpPeerEndpoint reports whether host (IP[:port]) is inside a WARP
+// endpoint range, i.e. a valid --peer target for the WireGuard transport.
+func isWarpPeerEndpoint(peer string) bool {
+	host := peer
+	if h, _, err := net.SplitHostPort(peer); err == nil {
+		host = h
+	}
+	ip := net.ParseIP(strings.Split(host, "%")[0])
+	if ip == nil || ip.To4() == nil {
+		return false
+	}
+	v4 := ip.To4()
+	for _, cidr := range warpPeerCIDRs {
+		_, network, err := net.ParseCIDR(cidr)
+		if err != nil {
+			continue
+		}
+		if network.Contains(v4) {
+			return true
+		}
+	}
+	return false
+}
+
 func validatePeer(peer string) error {
 	if peer == "" {
 		return nil
@@ -524,6 +783,39 @@ func (m *Manager) SetMessage(text string) {
 	m.mu.Unlock()
 }
 
+// MessageText returns the latest status message safely under lock.
+func (m *Manager) MessageText() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.Message
+}
+
+// CoreLogTail returns the last lines of the active core's output — surfaced
+// through /api/vpn/status so the UI (and support) can see exactly where a
+// connect attempt is, instead of guessing.
+func (m *Manager) CoreLogTail() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.coreOutput) == 0 {
+		return ""
+	}
+	return m.coreOutput[len(m.coreOutput)-1]
+}
+
+// boundedCall runs a Go function with a hard deadline. Used for helpers that
+// internally shell out to pkexec/sudo — a dialog nobody answers must delay
+// the connect, never hang it forever.
+func boundedCall(timeout time.Duration, name string, fn func() error) error {
+	done := make(chan error, 1)
+	go func() { done <- fn() }()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(timeout):
+		return fmt.Errorf("%s timed out after %s", name, timeout)
+	}
+}
+
 // runHelperBounded runs a privileged helper action with a hard deadline.
 // A pkexec dialog nobody answers must delay the connect attempt — never hang
 // it forever (Connect holds the status mutex the UI polls).
@@ -540,44 +832,62 @@ func runHelperBounded(timeout time.Duration, args ...string) error {
 
 // Disconnect gracefully tears down the VPN tunnel.
 func (m *Manager) Disconnect() {
+	// Mark the session over FIRST and release the lock: a Connect still in
+	// flight checks this status at every step and tears down whatever it
+	// builds afterwards, and Status() stays responsive during the teardown
+	// (the privileged helper calls below can take seconds each).
 	m.mu.Lock()
-	defer m.mu.Unlock()
-
 	if m.status == StatusDisconnected {
+		m.mu.Unlock()
 		return
 	}
+	m.status = StatusDisconnected
+	proxyIP := routableProxyIP(m.opts)
+	gnome := m.gnomeProxySet
+	m.gnomeProxySet = false
+	m.mu.Unlock()
 
-	if m.opts.SystemVpnMode {
-		m.ks.Disable()
-		if m.opts.BypassIran {
-			RemoveIranBypassRoutes()
-		}
-		proxyIP := m.opts.CleanIP
-		if proxyIP == "" && m.opts.Proxy != nil {
-			proxyIP = m.opts.Proxy.Address
-		}
-		_ = runHelperBounded(30*time.Second, "route-down", m.opts.TunDevice, proxyIP)
-		_ = runHelperBounded(30*time.Second, "tun-down", m.opts.TunDevice)
+	// Always: setupSystemRouting records exactly what it created, so this is
+	// correct for full TUN mode, a TUN attempt that fell back to the desktop
+	// proxy (whose kill switch previously survived disconnect), and a connect
+	// that never got that far.
+	m.teardownSystemRouting(proxyIP)
+	if gnome {
+		ResetGnomeProxy()
 	}
-	ResetGnomeProxy()
 
 	m.cleanupProcesses()
+	m.mu.Lock()
 	if m.configFile != "" {
 		_ = os.Remove(m.configFile)
 		m.configFile = ""
 	}
-
-	m.status = StatusDisconnected
+	m.mu.Unlock()
 }
 
 func (m *Manager) cleanupProcesses() {
-	if m.tun2socks != nil && m.tun2socks.Process != nil {
-		_ = m.tun2socks.Process.Kill()
-		m.tun2socks = nil
+	m.mu.Lock()
+	t2s, tDone := m.tun2socks, m.tunDone
+	core, cDone := m.activeCmd, m.activeDone
+	m.tun2socks, m.tunDone = nil, nil
+	m.activeCmd, m.activeDone = nil, nil
+	m.mu.Unlock()
+	killAndWait(t2s, tDone)
+	killAndWait(core, cDone)
+}
+
+func killAndWait(c *exec.Cmd, done chan error) {
+	if c == nil || c.Process == nil {
+		return
 	}
-	if m.activeCmd != nil && m.activeCmd.Process != nil {
-		_ = m.activeCmd.Process.Kill()
-		m.activeCmd = nil
+	_ = c.Process.Kill()
+	if done != nil {
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+		}
+	} else {
+		_, _ = c.Process.Wait()
 	}
 }
 
@@ -595,6 +905,13 @@ func (m *Manager) writeXrayConfig() (string, error) {
 			targetIP = proxyCfg.Address
 		}
 		targetPort = proxyCfg.Port
+	}
+
+	if proxyCfg == nil {
+		// There is no usable "clean IP only" xray session: without a real
+		// VLESS/Trojan config the outbound would be a placeholder UUID that
+		// can never authenticate.
+		return "", fmt.Errorf("a VLESS or Trojan config link is required for this protocol")
 	}
 
 	if targetIP == "" {
@@ -658,51 +975,120 @@ func (m *Manager) writeXrayConfig() (string, error) {
 	if proxyCfg != nil {
 		outbound := configMap["outbounds"].([]map[string]interface{})[0]
 		outbound["protocol"] = string(proxyCfg.Protocol)
+		isTcp := proxyCfg.Network == "" || strings.EqualFold(proxyCfg.Network, "tcp")
+		isTlsOrReality := strings.EqualFold(proxyCfg.Security, "tls") || strings.EqualFold(proxyCfg.Security, "reality")
 		if proxyCfg.Protocol == parser.ProtocolVless {
+			user := map[string]interface{}{
+				"id":         proxyCfg.UUID,
+				"encryption": proxyCfg.Encryption,
+			}
+			if proxyCfg.Flow != "" && isTcp && isTlsOrReality {
+				user["flow"] = proxyCfg.Flow
+			}
 			outbound["settings"] = map[string]interface{}{
 				"vnext": []map[string]interface{}{
 					{
 						"address": targetIP,
 						"port":    proxyCfg.Port,
-						"users": []map[string]interface{}{
-							{
-								"id":         proxyCfg.UUID,
-								"encryption": proxyCfg.Encryption,
-								"flow":       proxyCfg.Flow,
-							},
-						},
+						"users":   []map[string]interface{}{user},
 					},
 				},
 			}
 		} else if proxyCfg.Protocol == parser.ProtocolTrojan {
+			srv := map[string]interface{}{
+				"address":  targetIP,
+				"port":     proxyCfg.Port,
+				"password": proxyCfg.Password,
+			}
+			if proxyCfg.Flow != "" && isTcp && isTlsOrReality {
+				srv["flow"] = proxyCfg.Flow
+			}
 			outbound["settings"] = map[string]interface{}{
-				"servers": []map[string]interface{}{
-					{
-						"address":  targetIP,
-						"port":     proxyCfg.Port,
-						"password": proxyCfg.Password,
-					},
-				},
+				"servers": []map[string]interface{}{srv},
 			}
 		}
 
-		stream := map[string]interface{}{
-			"network":  proxyCfg.Network,
-			"security": proxyCfg.Security,
+		netType := strings.ToLower(proxyCfg.Network)
+		if netType == "splithttp" {
+			netType = "xhttp"
 		}
-		if proxyCfg.Security == "tls" {
-			stream["tlsSettings"] = map[string]interface{}{
+		if netType == "" {
+			netType = "tcp"
+		}
+		secType := strings.ToLower(proxyCfg.Security)
+		if secType == "" {
+			secType = "none"
+		}
+		stream := map[string]interface{}{
+			"network":  netType,
+			"security": secType,
+		}
+		switch secType {
+		case "tls":
+			tlsCfg := map[string]interface{}{
 				"serverName":    proxyCfg.EffectiveSNI(),
 				"allowInsecure": proxyCfg.AllowInsecure,
 			}
-		}
-		if proxyCfg.Network == "ws" {
-			stream["wsSettings"] = map[string]interface{}{
-				"path": proxyCfg.Path,
-				"headers": map[string]interface{}{
-					"Host": proxyCfg.HostHeader,
-				},
+			if proxyCfg.Fingerprint != "" {
+				tlsCfg["fingerprint"] = proxyCfg.Fingerprint
 			}
+			if len(proxyCfg.ALPN) > 0 {
+				tlsCfg["alpn"] = proxyCfg.ALPN
+			}
+			stream["tlsSettings"] = tlsCfg
+		case "reality":
+			realityCfg := map[string]interface{}{
+				"serverName": proxyCfg.EffectiveSNI(),
+			}
+			if proxyCfg.Fingerprint != "" {
+				realityCfg["fingerprint"] = proxyCfg.Fingerprint
+			}
+			if proxyCfg.PublicKey != "" {
+				realityCfg["publicKey"] = proxyCfg.PublicKey
+			}
+			if proxyCfg.ShortID != "" {
+				realityCfg["shortId"] = proxyCfg.ShortID
+			}
+			stream["realitySettings"] = realityCfg
+		}
+
+		hostHeader := proxyCfg.HostHeader
+		if hostHeader == "" {
+			hostHeader = proxyCfg.EffectiveSNI()
+		}
+		path := proxyCfg.Path
+		if path == "" {
+			path = "/"
+		}
+		switch netType {
+		case "ws":
+			wsCfg := map[string]interface{}{
+				"path": path,
+			}
+			if hostHeader != "" {
+				wsCfg["headers"] = map[string]interface{}{"Host": hostHeader}
+			}
+			stream["wsSettings"] = wsCfg
+		case "httpupgrade":
+			huCfg := map[string]interface{}{"path": path}
+			if hostHeader != "" {
+				huCfg["host"] = hostHeader
+			}
+			stream["httpupgradeSettings"] = huCfg
+		case "grpc":
+			stream["grpcSettings"] = map[string]interface{}{
+				"serviceName": proxyCfg.ServiceName,
+				"multiMode":   strings.EqualFold(proxyCfg.Mode, "multi"),
+			}
+		case "xhttp":
+			xhttpCfg := map[string]interface{}{"path": path}
+			if hostHeader != "" {
+				xhttpCfg["host"] = hostHeader
+			}
+			if proxyCfg.Mode != "" {
+				xhttpCfg["mode"] = proxyCfg.Mode
+			}
+			stream["xhttpSettings"] = xhttpCfg
 		}
 		outbound["streamSettings"] = stream
 	}
@@ -763,9 +1149,12 @@ func probeSocks5Ready(port int, timeout time.Duration) bool {
 // from THIS process. A fresh install must register its identity first, which
 // on a filtered carrier takes tens of seconds; only after this proof is the
 // system traffic routed into the TUN.
-func tunnelUpThroughSocks(port int, deadline time.Duration) bool {
+func tunnelUpThroughSocks(port int, deadline time.Duration, cancelled func() bool) bool {
 	hardDeadline := time.Now().Add(deadline)
 	for time.Now().Before(hardDeadline) {
+		if cancelled != nil && cancelled() {
+			return false
+		}
 		if socksTunnelWorks(port) {
 			return true
 		}
@@ -801,7 +1190,7 @@ func socksTunnelWorks(port int) bool {
 		return false
 	}
 	// A TLS handshake through the tunnel proves the exit forwards traffic.
-	tlsConn := tls.Client(conn, &tls.Config{ServerName: "cloudflare.com"})
+	tlsConn := tls.Client(conn, &tls.Config{ServerName: "1.1.1.1"}) // 1.1.1.1's cert carries the IP as a SAN
 	if err := tlsConn.Handshake(); err != nil {
 		return false
 	}

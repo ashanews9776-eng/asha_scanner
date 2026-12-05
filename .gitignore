@@ -9,7 +9,14 @@ local.properties
 build/
 .DS_Store
 *.jks
+*.keystore
+*.p12
+keystore_base64.txt
+.claude/
+.artifacts/
 .zcodeignore
 .kotlin/
 asha-linux
 linux/bin/asha-scanner
+linux/*.tar.gz
+linux/pkg/bin/

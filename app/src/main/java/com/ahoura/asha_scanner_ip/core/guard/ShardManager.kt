@@ -222,6 +222,12 @@ object ShardManager {
     /** Stop the process and forget the session. Non-blocking to prevent UI ANR. */
     fun stop() {
         stopRequestedDuringStart = true
+        // Cleared synchronously, not on the reaper thread: start() calls stop()
+        // first and then sets these again, and a reaper that ran afterwards used
+        // to wipe the NEW session's running flag and node (a live tunnel that
+        // reported itself dead to the watchdog).
+        running.set(false)
+        activeNode = null
         val proc = process
         try {
             proc?.destroy()
@@ -240,8 +246,6 @@ object ShardManager {
                 process = null
                 logThread = null
             }
-            running.set(false)
-            activeNode = null
         }, "shard-stop").start()
     }
 
@@ -468,7 +472,11 @@ object ShardManager {
         } else {
             SmartSplit.FragmentProfile.entries.toList()
         }
+        // Profiles that came up AND were probed AND failed. Only that is
+        // evidence about this network; a launch or listener failure is not.
+        var measuredFailures = 0
         for (profile in candidates) {
+            if (stopRequestedDuringStart) return false
             ConnectionLog.record("$TAG Smart Split: tuning, ${profile.attempt}")
             val splitConfig = ShardConfigs.tunnelConfig(
                 context, winner, listenHost, port, logLevel, smartSplit = profile,
@@ -476,7 +484,13 @@ object ShardManager {
             val splitFile = ShardConfigs.writeConfig(context, "tunnel.json", splitConfig)
             if (!launch(context, splitFile, TAG)) continue
             if (!awaitListener(port)) {
-                stop()
+                // killProcess(), NOT stop(): stop() latches
+                // stopRequestedDuringStart, which made every later step of this
+                // same connect bail out — the second profile was never tried,
+                // the network was recorded as "fragmentation does not work", and
+                // the node-only fallback then failed too.
+                killProcess()
+                if (stopRequestedDuringStart) return false
                 continue
             }
             // The measurement: a real fragmented TLS handshake to a host the censor
@@ -484,6 +498,10 @@ object ShardManager {
             // whitelisted-host probe returns a confident wrong answer.
             val ok = cached != null ||
                 SmartSplit.probeThroughSocks(port, profile.probeBudgetMs)
+            if (stopRequestedDuringStart) {
+                killProcess()
+                return false
+            }
             if (ok) {
                 if (cached == null) SmartSplit.remember(context, profile)
                 running.set(true)
@@ -492,13 +510,22 @@ object ShardManager {
                 logLanSharing(context, listenHost, port)
                 return true
             }
+            measuredFailures++
             ConnectionLog.record("$TAG Smart Split: ${profile.attempt} did not carry a blocked site")
-            stop()
+            killProcess()
         }
-        // Neither profile worked: remembered, so the next connect on this network
-        // does not pay the probe budget again.
-        SmartSplit.recordNoProfile(context)
-        ConnectionLog.record("$TAG Smart Split unavailable here; using node for everything")
+        if (cached == null && measuredFailures == candidates.size) {
+            // Every profile was genuinely measured and none worked: remembered,
+            // so the next connect on this network does not pay the probe budget
+            // again.
+            SmartSplit.recordNoProfile(context)
+            ConnectionLog.record("$TAG Smart Split unavailable here; using node for everything")
+        } else {
+            // A cached profile that would not come up, or a launch failure, says
+            // nothing new about the network. Keep the measurement and fall back
+            // to node-only for this session only.
+            ConnectionLog.record("$TAG Smart Split could not start this time; using node for everything")
+        }
         return false
     }
 

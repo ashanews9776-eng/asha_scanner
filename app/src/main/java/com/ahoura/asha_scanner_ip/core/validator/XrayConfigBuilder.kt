@@ -1,27 +1,60 @@
 package com.ahoura.asha_scanner_ip.core.validator
 
+import com.ahoura.asha_scanner_ip.core.model.AntiDpiConfig
 import com.ahoura.asha_scanner_ip.core.model.Protocol
 import com.ahoura.asha_scanner_ip.core.model.ProxyConfig
+import com.ahoura.asha_scanner_ip.core.model.RoutingConfig
+import com.ahoura.asha_scanner_ip.core.model.RuleValidation
 import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Builds an xray-core JSON config that routes a local SOCKS inbound through the
- * user's VLESS/Trojan outbound, but pointed at a *candidate IP* instead of the
- * original domain. Kotlin port of SenPaiScanner's `internal/xraytest/builder.go`.
+ * Builds an xray-core JSON config for `libxray.so` ([XrayProcessManager]).
  *
- * This is the exact config an embedded xray-core (libv2ray / AndroidLibXrayLite)
- * would consume for true end-to-end Phase-2 validation. It is fully implemented
- * here so the project is feature-complete with the original; wiring the native
- * runtime only requires feeding [build] output to the xray instance (see
- * [XrayValidator]).
+ * Supports:
+ * - Protocols: VLESS, VMess, Trojan, Shadowsocks (incl. 2022 + SIP003), Hysteria2,
+ *   WireGuard, SOCKS5, HTTP, Raw Xray JSON passthrough, plus local SOCKS bridge
+ *   for StormDNS / Aether.
+ * - Optional 2-hop proxy chaining via Xray `sockopt.dialerProxy` (`relay` -> `proxy`).
+ * - Custom routing rules & 1-tap presets (Iran bypass, Block Ads, Bypass LAN,
+ *   Block BitTorrent, Block QUIC UDP/443).
+ * - Anti-DPI TLS fragmentation, SNI spoofing, and traffic stats counters.
  */
 object XrayConfigBuilder {
 
+    private val VALID_XRAY_FINGERPRINTS = setOf(
+        "chrome", "firefox", "safari", "ios", "android", "edge", "360", "qq",
+        "random", "randomized", "randomizednoalpn",
+    )
+
+    private val ALLOWED_VLESS_FLOWS = setOf(
+        "xtls-rprx-vision",
+        "xtls-rprx-vision-udp443",
+    )
+
     /**
-     * Builds a full client config suitable for VPN routing, including SOCKS5, HTTP inbounds,
-     * direct rules for LAN, and DNS configuration.
+     * Returns a fingerprint accepted by bundled `libxray.so`'s uTLS / REALITY builder,
+     * or empty string if [raw] is blank or unsupported (e.g. legacy `"unsafe"`).
      */
+    internal fun sanitizeXrayFingerprint(raw: String?): String {
+        val fp = raw?.trim()?.lowercase().orEmpty()
+        if (fp.isEmpty()) return ""
+        if (fp in VALID_XRAY_FINGERPRINTS || fp.startsWith("hello")) return fp
+        return ""
+    }
+
+    private val PRIVATE_RANGES = listOf(
+        "10.0.0.0/8",
+        "172.16.0.0/12",
+        "192.168.0.0/16",
+        "127.0.0.0/8",
+        "100.64.0.0/10",
+        "169.254.0.0/16",
+        "::1/128",
+        "fc00::/7",
+        "fe80::/10",
+    )
+
     fun buildClientVpnConfig(
         proxy: ProxyConfig,
         candidateIp: String? = null,
@@ -30,8 +63,25 @@ object XrayConfigBuilder {
         bypassIran: Boolean = false,
         dnsServers: List<String> = emptyList(),
         includeTun: Boolean = false,
-        antiDpi: com.ahoura.asha_scanner_ip.core.model.AntiDpiConfig? = null,
+        antiDpi: AntiDpiConfig? = null,
+        sniSpoofDomain: String? = null,
+        sniSpoofOverrideIp: String? = null,
+        listenHost: String = "127.0.0.1",
+        routingConfig: RoutingConfig = RoutingConfig(),
+        relayProxy: ProxyConfig? = null,
+        relayCandidateIp: String? = null,
     ): JSONObject {
+        // Raw Xray JSON passthrough: patch inbounds, stats/policy, and missing geo tags cleanly.
+        if (proxy.protocol == Protocol.RAW_JSON && proxy.rawJson.isNotBlank()) {
+            return buildRawJsonConfig(
+                rawJson = proxy.rawJson,
+                socksPort = socksPort,
+                httpPort = httpPort,
+                listenHost = listenHost,
+                includeTun = includeTun,
+            )
+        }
+
         val root = JSONObject()
         root.put("log", JSONObject().put("loglevel", "warning"))
 
@@ -39,12 +89,78 @@ object XrayConfigBuilder {
         if (includeTun) {
             inbounds.put(buildTunInbound())
         }
-        inbounds.put(buildInbound(socksPort, tag = "socks-in"))
-        inbounds.put(buildHttpInbound(httpPort, tag = "http-in"))
+        inbounds.put(buildInbound(socksPort, tag = "socks-in", listenHost = listenHost))
+        inbounds.put(buildHttpInbound(httpPort, tag = "http-in", listenHost = listenHost))
         root.put("inbounds", inbounds)
 
+        val effectiveCandidate = if (!sniSpoofOverrideIp.isNullOrBlank()) {
+            sniSpoofOverrideIp.trim()
+        } else {
+            candidateIp?.ifBlank { null } ?: proxy.address
+        }
+
+        val useChain = relayProxy != null &&
+            proxy.protocol.supportsChaining &&
+            relayProxy.protocol.supportsChaining
+
+        val useFragment = antiDpi != null && antiDpi.enabled
         val outbounds = JSONArray()
-        outbounds.put(buildOutbound(proxy, candidateIp ?: proxy.address, antiDpi))
+
+        if (useChain) {
+            val relay = requireNotNull(relayProxy)
+            // Exit hop dials through the entry "relay" outbound.
+            outbounds.put(
+                buildOutbound(
+                    proxy = proxy,
+                    candidateIp = effectiveCandidate,
+                    antiDpi = antiDpi,
+                    sniSpoofDomain = sniSpoofDomain,
+                    tag = "proxy",
+                    dialerProxyOverride = "relay",
+                )
+            )
+            val relayHost = relayCandidateIp?.ifBlank { null } ?: relay.address
+            outbounds.put(
+                buildOutbound(
+                    proxy = relay,
+                    candidateIp = relayHost,
+                    antiDpi = antiDpi,
+                    sniSpoofDomain = null,
+                    tag = "relay",
+                    dialerProxyOverride = if (useFragment) "fragment" else null,
+                )
+            )
+        } else {
+            outbounds.put(
+                buildOutbound(
+                    proxy = proxy,
+                    candidateIp = effectiveCandidate,
+                    antiDpi = antiDpi,
+                    sniSpoofDomain = sniSpoofDomain,
+                    tag = "proxy",
+                    dialerProxyOverride = if (useFragment) "fragment" else null,
+                )
+            )
+        }
+
+        if (useFragment) {
+            outbounds.put(JSONObject().apply {
+                put("tag", "fragment")
+                put("protocol", "freedom")
+                put("settings", JSONObject().apply {
+                    put("fragment", JSONObject().apply {
+                        put("packets", "tlshello")
+                        put("length", "100-200")
+                        put("interval", "1-2")
+                    })
+                })
+                put("streamSettings", JSONObject().apply {
+                    put("sockopt", JSONObject().apply {
+                        put("domainStrategy", "UseIP")
+                    })
+                })
+            })
+        }
         outbounds.put(JSONObject().apply {
             put("tag", "direct")
             put("protocol", "freedom")
@@ -68,15 +184,58 @@ object XrayConfigBuilder {
         })
         root.put("outbounds", outbounds)
 
+        // ── Routing Rules ────────────────────────────────────────────────────
         val routing = JSONObject()
         routing.put("domainStrategy", if (proxy.protocol == Protocol.STORMDNS) "AsIs" else "IPIfNonMatch")
         val rules = JSONArray()
+
+        // 1. User-defined custom rules (highest priority)
+        for (rule in routingConfig.customRules) {
+            if (!rule.enabled) continue
+            val validDomains = RuleValidation.usableDomains(rule.domains)
+            val validIps = RuleValidation.usableIps(rule.ips)
+            val validPort = rule.port.trim().takeIf { it.isNotEmpty() && RuleValidation.isValidPort(it) }.orEmpty()
+            val validNet = rule.network.trim().lowercase().takeIf { it in setOf("tcp", "udp", "tcp,udp") }.orEmpty()
+            val validProtos = rule.protocols.map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+            if (validDomains.isEmpty() && validIps.isEmpty() && validPort.isEmpty() && validNet.isEmpty() && validProtos.isEmpty()) {
+                continue
+            }
+            rules.put(JSONObject().apply {
+                put("type", "field")
+                if (validDomains.isNotEmpty()) put("domain", JSONArray(validDomains))
+                if (validIps.isNotEmpty()) put("ip", JSONArray(validIps))
+                if (validPort.isNotEmpty()) put("port", validPort)
+                if (validNet.isNotEmpty()) put("network", validNet)
+                if (validProtos.isNotEmpty()) put("protocol", JSONArray(validProtos))
+                put("outboundTag", rule.action.outboundTag)
+            })
+        }
+
+        // 2. Built-in 1-tap presets
+        if (routingConfig.blockBitTorrent) {
+            rules.put(JSONObject().apply {
+                put("type", "field")
+                put("protocol", JSONArray(listOf("bittorrent")))
+                put("outboundTag", "block")
+            })
+        }
+        if (routingConfig.blockQuic) {
+            rules.put(JSONObject().apply {
+                put("type", "field")
+                put("network", "udp")
+                put("port", "443")
+                put("outboundTag", "block")
+            })
+        }
+        if (routingConfig.blockAds) {
+            rules.put(JSONObject().apply {
+                put("type", "field")
+                put("domain", JSONArray(RuleValidation.BUILTIN_AD_DOMAINS))
+                put("outboundTag", "block")
+            })
+        }
+
         if (bypassIran) {
-            // Iranian split tunneling: every .ir domain + the curated Iranian
-            // services geosite, plus Iranian IP ranges, bypass the tunnel so
-            // banks / government / local apps keep working at native speed
-            // while the VPN is up. Loads the trimmed geoip.dat / geosite.dat
-            // bundled in assets (entries "IR" / "ir"; loaders match fold-case).
             rules.put(JSONObject().apply {
                 put("type", "field")
                 put("domain", JSONArray(listOf("domain:ir", "geosite:category-ir")))
@@ -88,23 +247,16 @@ object XrayConfigBuilder {
                 put("outboundTag", "direct")
             })
         }
-        // Direct LAN / local traffic
-        rules.put(JSONObject().apply {
-            put("type", "field")
-            put("ip", JSONArray(listOf(
-                "10.0.0.0/8",
-                "172.16.0.0/12",
-                "192.168.0.0/16",
-                "127.0.0.0/8",
-                "100.64.0.0/10",
-                "169.254.0.0/16",
-                "::1/128",
-                "fc00::/7",
-                "fe80::/10"
-            )))
-            put("outboundTag", "direct")
-        })
-        // Proxy everything else
+
+        if (routingConfig.bypassLan) {
+            rules.put(JSONObject().apply {
+                put("type", "field")
+                put("ip", JSONArray(PRIVATE_RANGES))
+                put("outboundTag", "direct")
+            })
+        }
+
+        // Catch-all -> proxy
         rules.put(JSONObject().apply {
             put("type", "field")
             put("network", "tcp,udp")
@@ -114,29 +266,15 @@ object XrayConfigBuilder {
         root.put("routing", routing)
 
         val dns = JSONObject()
-        // First server wins for xray's own lookups; the DNS Tuner's fastest
-        // resolver leads when set. Default mirrors the previous hardcoded list.
         dns.put(
             "servers",
             JSONArray(dnsServers.ifEmpty { listOf("1.1.1.1", "8.8.8.8", "https://cloudflare-dns.com/dns-query") }),
         )
         root.put("dns", dns)
 
-        // Traffic stats: without these policy flags xray-core never registers
-        // the per-outbound uplink/downlink counters, so queryAllOutboundTrafficStats()
-        // returns an empty string and the VPN screen shows "—" forever. This
-        // mirrors the stats/policy block v2rayNG ships in every client config.
+        // Traffic stats counters for live upload/download telemetry
         root.put("stats", JSONObject())
-        root.put("policy", JSONObject().apply {
-            put("levels", JSONObject().put("0", JSONObject().apply {
-                put("statsUserUplink", true)
-                put("statsUserDownlink", true)
-            }))
-            put("system", JSONObject().apply {
-                put("statsOutboundUplink", true)
-                put("statsOutboundDownlink", true)
-            })
-        })
+        root.put("policy", buildStatsPolicy())
 
         return root
     }
@@ -149,8 +287,98 @@ object XrayConfigBuilder {
         bypassIran: Boolean = false,
         dnsServers: List<String> = emptyList(),
         includeTun: Boolean = false,
-        antiDpi: com.ahoura.asha_scanner_ip.core.model.AntiDpiConfig? = null,
-    ): String = buildClientVpnConfig(proxy, candidateIp, socksPort, httpPort, bypassIran, dnsServers, includeTun, antiDpi).toString(2)
+        antiDpi: AntiDpiConfig? = null,
+        sniSpoofDomain: String? = null,
+        sniSpoofOverrideIp: String? = null,
+        listenHost: String = "127.0.0.1",
+        routingConfig: RoutingConfig = RoutingConfig(),
+        relayProxy: ProxyConfig? = null,
+        relayCandidateIp: String? = null,
+    ): String = buildClientVpnConfig(
+        proxy = proxy,
+        candidateIp = candidateIp,
+        socksPort = socksPort,
+        httpPort = httpPort,
+        bypassIran = bypassIran,
+        dnsServers = dnsServers,
+        includeTun = includeTun,
+        antiDpi = antiDpi,
+        sniSpoofDomain = sniSpoofDomain,
+        sniSpoofOverrideIp = sniSpoofOverrideIp,
+        listenHost = listenHost,
+        routingConfig = routingConfig,
+        relayProxy = relayProxy,
+        relayCandidateIp = relayCandidateIp,
+    ).toString(2)
+
+    /**
+     * Patches a user-supplied raw Xray JSON config so its local SOCKS/HTTP
+     * inbounds listen on the ports [AshaVpnService] bridges, stats are enabled,
+     * and any geo tags absent from our trimmed assets are safely stripped.
+     */
+    private fun buildRawJsonConfig(
+        rawJson: String,
+        socksPort: Int,
+        httpPort: Int,
+        listenHost: String,
+        includeTun: Boolean,
+    ): JSONObject {
+        val root = JSONObject(rawJson)
+        val inbounds = JSONArray()
+        if (includeTun) inbounds.put(buildTunInbound())
+        inbounds.put(buildInbound(socksPort, tag = "socks-in", listenHost = listenHost))
+        inbounds.put(buildHttpInbound(httpPort, tag = "http-in", listenHost = listenHost))
+        root.put("inbounds", inbounds)
+
+        // Strip geo categories not present in our trimmed assets to prevent startup errors
+        root.optJSONObject("routing")?.let { routing ->
+            val oldRules = routing.optJSONArray("rules")
+            if (oldRules != null) {
+                val safeRules = JSONArray()
+                for (i in 0 until oldRules.length()) {
+                    val rule = oldRules.optJSONObject(i) ?: continue
+                    val domains = rule.optJSONArray("domain")
+                    val ips = rule.optJSONArray("ip")
+                    var keep = true
+                    if (domains != null) {
+                        val filtered = JSONArray()
+                        for (j in 0 until domains.length()) {
+                            val d = domains.optString(j)
+                            if (RuleValidation.checkDomainEntry(d) == null) filtered.put(d)
+                        }
+                        if (domains.length() > 0 && filtered.length() == 0) keep = false
+                        else rule.put("domain", filtered)
+                    }
+                    if (keep && ips != null) {
+                        val filtered = JSONArray()
+                        for (j in 0 until ips.length()) {
+                            val ip = ips.optString(j)
+                            if (RuleValidation.checkIpEntry(ip) == null) filtered.put(ip)
+                        }
+                        if (ips.length() > 0 && filtered.length() == 0) keep = false
+                        else rule.put("ip", filtered)
+                    }
+                    if (keep) safeRules.put(rule)
+                }
+                routing.put("rules", safeRules)
+            }
+        }
+
+        if (!root.has("stats")) root.put("stats", JSONObject())
+        if (!root.has("policy")) root.put("policy", buildStatsPolicy())
+        return root
+    }
+
+    private fun buildStatsPolicy(): JSONObject = JSONObject().apply {
+        put("levels", JSONObject().put("0", JSONObject().apply {
+            put("statsUserUplink", true)
+            put("statsUserDownlink", true)
+        }))
+        put("system", JSONObject().apply {
+            put("statsOutboundUplink", true)
+            put("statsOutboundDownlink", true)
+        })
+    }
 
     private fun buildTunInbound(): JSONObject = JSONObject().apply {
         put("tag", "tun")
@@ -166,28 +394,35 @@ object XrayConfigBuilder {
         })
     }
 
-    private fun buildHttpInbound(httpPort: Int, tag: String = "http-in"): JSONObject = JSONObject().apply {
+    private fun buildHttpInbound(httpPort: Int, tag: String = "http-in", listenHost: String = "127.0.0.1"): JSONObject = JSONObject().apply {
         put("tag", tag)
-        put("listen", "127.0.0.1")
+        put("listen", listenHost)
         put("port", httpPort)
         put("protocol", "http")
         put("settings", JSONObject().put("auth", "noauth"))
     }
 
-    private fun buildInbound(socksPort: Int, tag: String = "socks-in"): JSONObject = JSONObject().apply {
+    private fun buildInbound(socksPort: Int, tag: String = "socks-in", listenHost: String = "127.0.0.1"): JSONObject = JSONObject().apply {
         put("tag", tag)
-        put("listen", "127.0.0.1")
+        put("listen", listenHost)
         put("port", socksPort)
         put("protocol", "socks")
         put("settings", JSONObject().put("udp", true).put("auth", "noauth"))
+        put("sniffing", JSONObject().apply {
+            put("enabled", true)
+            put("destOverride", JSONArray(listOf("http", "tls", "quic")))
+        })
     }
 
     private fun buildOutbound(
         proxy: ProxyConfig,
         candidateIp: String,
-        antiDpi: com.ahoura.asha_scanner_ip.core.model.AntiDpiConfig? = null,
+        antiDpi: AntiDpiConfig? = null,
+        sniSpoofDomain: String? = null,
+        tag: String = "proxy",
+        dialerProxyOverride: String? = null,
     ): JSONObject {
-        val outbound = JSONObject().put("tag", "proxy")
+        val outbound = JSONObject().put("tag", tag)
         val settings = JSONObject()
         when (proxy.protocol) {
             Protocol.VLESS -> {
@@ -195,12 +430,24 @@ object XrayConfigBuilder {
                 val user = JSONObject()
                     .put("id", proxy.uuid)
                     .put("encryption", proxy.encryption.ifBlank { "none" })
-                // XTLS flow (xtls-rprx-vision) is only valid over Reality — a
-                // Vision flow on plain TLS makes xray-core exit at config load,
-                // which killed every custom connect with such a link.
-                if (proxy.flow.isNotBlank() && proxy.security.equals("reality", ignoreCase = true)) {
-                    user.put("flow", proxy.flow)
+                val isTcp = proxy.network.isBlank() || proxy.network.equals("tcp", ignoreCase = true)
+                val isTlsOrReality = proxy.security.equals("reality", ignoreCase = true) || proxy.security.equals("tls", ignoreCase = true)
+                val normalizedFlow = proxy.flow.trim().lowercase()
+                if (normalizedFlow in ALLOWED_VLESS_FLOWS && isTcp && isTlsOrReality) {
+                    user.put("flow", normalizedFlow)
                 }
+                val vnext = JSONObject()
+                    .put("address", candidateIp)
+                    .put("port", proxy.port)
+                    .put("users", JSONArray().put(user))
+                settings.put("vnext", JSONArray().put(vnext))
+            }
+            Protocol.VMESS -> {
+                outbound.put("protocol", "vmess")
+                val user = JSONObject()
+                    .put("id", proxy.uuid)
+                    .put("alterId", proxy.alterId)
+                    .put("security", proxy.encryption.ifBlank { "auto" })
                 val vnext = JSONObject()
                     .put("address", candidateIp)
                     .put("port", proxy.port)
@@ -213,8 +460,56 @@ object XrayConfigBuilder {
                     .put("address", candidateIp)
                     .put("port", proxy.port)
                     .put("password", proxy.password)
-                if (proxy.flow.isNotBlank() && proxy.security.equals("reality", ignoreCase = true)) {
-                    server.put("flow", proxy.flow)
+                settings.put("servers", JSONArray().put(server))
+            }
+            Protocol.SHADOWSOCKS -> {
+                outbound.put("protocol", "shadowsocks")
+                val server = JSONObject()
+                    .put("address", candidateIp)
+                    .put("port", proxy.port)
+                    .put("method", proxy.method.ifBlank { "aes-256-gcm" })
+                    .put("password", proxy.password)
+                settings.put("servers", JSONArray().put(server))
+            }
+            Protocol.HYSTERIA2 -> {
+                outbound.put("protocol", "hysteria")
+                settings.put("address", candidateIp)
+                settings.put("port", proxy.port)
+                settings.put("version", 2)
+            }
+            Protocol.WIREGUARD -> {
+                outbound.put("protocol", "wireguard")
+                settings.put("secretKey", proxy.wgPrivateKey)
+                val addrs = proxy.wgAddresses.ifEmpty { listOf("172.16.0.2/32") }
+                settings.put("address", JSONArray(addrs))
+                settings.put("mtu", proxy.wgMtu.coerceIn(1280, 1500))
+                parseWireguardReserved(proxy.wgReserved)?.let { bytes ->
+                    settings.put("reserved", JSONArray(bytes))
+                }
+                val hostFmt = if (candidateIp.contains(":") && !candidateIp.startsWith("[")) "[$candidateIp]" else candidateIp
+                val peer = JSONObject().apply {
+                    put("publicKey", proxy.wgPublicKey)
+                    if (proxy.wgPresharedKey.isNotBlank()) put("preSharedKey", proxy.wgPresharedKey)
+                    put("endpoint", "$hostFmt:${proxy.port}")
+                    if (proxy.wgKeepalive > 0) put("keepAlive", proxy.wgKeepalive)
+                    put("allowedIPs", JSONArray(listOf("0.0.0.0/0", "::/0")))
+                }
+                settings.put("peers", JSONArray().put(peer))
+            }
+            Protocol.SOCKS, Protocol.HTTP -> {
+                outbound.put("protocol", if (proxy.protocol == Protocol.SOCKS) "socks" else "http")
+                val server = JSONObject()
+                    .put("address", candidateIp)
+                    .put("port", proxy.port)
+                if (proxy.username.isNotBlank() || proxy.password.isNotBlank()) {
+                    server.put(
+                        "users",
+                        JSONArray().put(
+                            JSONObject()
+                                .put("user", proxy.username)
+                                .put("pass", proxy.password)
+                        )
+                    )
                 }
                 settings.put("servers", JSONArray().put(server))
             }
@@ -232,79 +527,174 @@ object XrayConfigBuilder {
                     .put("port", com.ahoura.asha_scanner_ip.core.aether.AetherCliProcessManager.SOCKS_PORT)
                 settings.put("servers", JSONArray().put(server))
             }
+            Protocol.RAW_JSON -> {
+                outbound.put("protocol", "freedom")
+            }
         }
         outbound.put("settings", settings)
-        outbound.put("streamSettings", buildStreamSettings(proxy, antiDpi))
+        when (proxy.protocol) {
+            Protocol.HYSTERIA2 -> outbound.put("streamSettings", buildHysteriaStreamSettings(proxy, dialerProxyOverride))
+            Protocol.WIREGUARD -> {
+                if (!dialerProxyOverride.isNullOrBlank() && dialerProxyOverride != "fragment") {
+                    outbound.put("streamSettings", JSONObject().put("sockopt", JSONObject().put("dialerProxy", dialerProxyOverride)))
+                }
+            }
+            else -> outbound.put("streamSettings", buildStreamSettings(proxy, antiDpi, sniSpoofDomain, dialerProxyOverride))
+        }
         return outbound
+    }
+
+    private fun buildHysteriaStreamSettings(
+        proxy: ProxyConfig,
+        dialerProxyOverride: String?,
+    ): JSONObject = JSONObject().apply {
+        put("network", "hysteria")
+        put("security", "tls")
+        put("tlsSettings", JSONObject().apply {
+            put("serverName", proxy.effectiveSni())
+            put("allowInsecure", proxy.allowInsecure)
+            put("alpn", JSONArray(proxy.alpn.ifEmpty { listOf("h3") }))
+        })
+        put("hysteriaSettings", JSONObject().apply {
+            put("version", 2)
+            if (proxy.password.isNotBlank()) put("auth", proxy.password)
+        })
+        if (proxy.obfsPassword.isNotBlank() || proxy.portHopping.isNotBlank()) {
+            val udpMasks = JSONArray()
+            if (proxy.obfsPassword.isNotBlank()) {
+                udpMasks.put(JSONObject().apply {
+                    put("type", "salamander")
+                    put("settings", JSONObject().put("password", proxy.obfsPassword))
+                })
+            }
+            if (proxy.portHopping.isNotBlank()) {
+                udpMasks.put(JSONObject().apply {
+                    put("type", "udphop")
+                    put("settings", JSONObject().apply {
+                        put("mode", "intervalLocal,intervalRemote")
+                        put("interval", proxy.hopInterval.ifBlank { "30" })
+                        put("remotePorts", proxy.portHopping.replace(':', '-').replace(" ", ""))
+                    })
+                })
+            }
+            put("finalmask", JSONObject().put("udp", udpMasks))
+        }
+        if (!dialerProxyOverride.isNullOrBlank() && dialerProxyOverride != "fragment") {
+            put("sockopt", JSONObject().put("dialerProxy", dialerProxyOverride))
+        }
+    }
+
+    private fun parseWireguardReserved(raw: String): List<Int>? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        val nums = trimmed.split(',').mapNotNull { it.trim().toIntOrNull() }
+        if (nums.size == 3 && nums.all { it in 0..255 } && nums.any { it != 0 }) return nums
+        return null
     }
 
     private fun buildStreamSettings(
         proxy: ProxyConfig,
-        antiDpi: com.ahoura.asha_scanner_ip.core.model.AntiDpiConfig? = null,
+        antiDpi: AntiDpiConfig? = null,
+        sniSpoofDomain: String? = null,
+        dialerProxyOverride: String? = null,
     ): JSONObject {
-        if (proxy.protocol == Protocol.STORMDNS) {
+        if (proxy.protocol == Protocol.STORMDNS || proxy.protocol == Protocol.AETHER) {
             return JSONObject().apply {
                 put("network", "tcp")
                 put("security", "none")
             }
         }
         val stream = JSONObject()
-        stream.put("network", proxy.network.ifBlank { "tcp" })
+        val normalizedNet = when (proxy.network.lowercase()) {
+            "splithttp" -> "xhttp"
+            else -> proxy.network.ifBlank { "tcp" }
+        }
+        stream.put("network", normalizedNet)
         stream.put("security", proxy.security.ifBlank { "none" })
 
-        val effectiveFingerprint = if (antiDpi != null && antiDpi.enabled && antiDpi.fingerprint.isNotBlank()) {
-            antiDpi.fingerprint
-        } else {
-            proxy.fingerprint
+        val proxyFp = sanitizeXrayFingerprint(proxy.fingerprint)
+        val antiDpiFp = if (antiDpi != null && antiDpi.enabled) sanitizeXrayFingerprint(antiDpi.fingerprint) else ""
+        val effectiveFingerprint = when {
+            proxyFp.isNotEmpty() -> proxyFp
+            antiDpiFp.isNotEmpty() -> antiDpiFp
+            proxy.security.equals("reality", ignoreCase = true) -> "chrome"
+            else -> ""
         }
-        val effectiveAlpn = if (antiDpi != null && antiDpi.enabled && antiDpi.alpn.isNotBlank()) {
-            listOf(antiDpi.alpn)
-        } else {
-            proxy.alpn
+        val needsH2 = normalizedNet.lowercase() in setOf("grpc", "gun", "xhttp", "http", "h2")
+        val antiDpiAlpn = antiDpi?.takeIf { it.enabled }?.alpn
+            ?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }
+            .orEmpty()
+        val effectiveAlpn = when {
+            proxy.alpn.isNotEmpty() -> proxy.alpn
+            needsH2 -> emptyList()
+            else -> antiDpiAlpn
         }
-        val effectiveCipherSuites = if (antiDpi != null && antiDpi.enabled && antiDpi.cipherSuites.isNotBlank()) {
-            antiDpi.cipherSuites
-        } else {
-            proxy.cipherSuites
+        val effectiveCipherSuites = when {
+            proxy.cipherSuites.isNotBlank() -> proxy.cipherSuites
+            antiDpi != null && antiDpi.enabled && antiDpi.cipherSuites.isNotBlank() -> antiDpi.cipherSuites
+            else -> ""
         }
+
+        val effectiveSni = if (!sniSpoofDomain.isNullOrBlank()) sniSpoofDomain.trim() else proxy.effectiveSni()
+        val realHost = proxy.hostHeader.ifBlank { proxy.effectiveSni() }
 
         when (proxy.security.lowercase()) {
             "tls" -> stream.put("tlsSettings", JSONObject().apply {
-                put("serverName", proxy.effectiveSni())
+                put("serverName", effectiveSni)
                 put("allowInsecure", proxy.allowInsecure)
                 if (effectiveFingerprint.isNotBlank()) put("fingerprint", effectiveFingerprint)
                 if (effectiveAlpn.isNotEmpty()) put("alpn", JSONArray(effectiveAlpn))
                 if (effectiveCipherSuites.isNotBlank()) put("cipherSuites", effectiveCipherSuites)
             })
             "reality" -> stream.put("realitySettings", JSONObject().apply {
-                put("serverName", proxy.effectiveSni())
+                put("serverName", effectiveSni)
                 if (effectiveFingerprint.isNotBlank()) put("fingerprint", effectiveFingerprint)
                 if (proxy.publicKey.isNotBlank()) put("publicKey", proxy.publicKey)
                 if (proxy.shortId.isNotBlank()) put("shortId", proxy.shortId)
-                if (effectiveCipherSuites.isNotBlank()) put("cipherSuites", effectiveCipherSuites)
+                if (proxy.spiderX.isNotBlank()) put("spiderX", proxy.spiderX)
             })
         }
 
         when (proxy.network.lowercase()) {
+            "tcp" -> {
+                if (proxy.headerType.equals("http", ignoreCase = true)) {
+                    stream.put("tcpSettings", JSONObject().apply {
+                        put("header", JSONObject().apply {
+                            put("type", "http")
+                            put("request", JSONObject().apply {
+                                put("path", JSONArray(listOf(proxy.path.ifBlank { "/" })))
+                                if (realHost.isNotBlank()) {
+                                    put("headers", JSONObject().put("Host", JSONArray(listOf(realHost))))
+                                }
+                            })
+                        })
+                    })
+                }
+            }
             "ws" -> stream.put("wsSettings", JSONObject().apply {
                 put("path", proxy.path.ifBlank { "/" })
-                val host = proxy.hostHeader.ifBlank { proxy.effectiveSni() }
-                if (host.isNotBlank()) put("headers", JSONObject().put("Host", host))
+                if (realHost.isNotBlank()) put("headers", JSONObject().put("Host", realHost))
+            })
+            "httpupgrade" -> stream.put("httpupgradeSettings", JSONObject().apply {
+                put("path", proxy.path.ifBlank { "/" })
+                if (realHost.isNotBlank()) put("host", realHost)
             })
             "grpc" -> stream.put("grpcSettings", JSONObject().apply {
                 put("serviceName", proxy.serviceName)
                 put("multiMode", proxy.mode.equals("multi", ignoreCase = true))
             })
-            "xhttp", "splithttp" -> stream.put("xhttpSettings", JSONObject().apply {
-                put("path", proxy.path.ifBlank { "/" })
-                val host = proxy.hostHeader.ifBlank { proxy.effectiveSni() }
-                if (host.isNotBlank()) put("host", host)
-                if (proxy.mode.isNotBlank()) put("mode", proxy.mode)
-            })
+            "xhttp", "splithttp" -> {
+                val xhttpObj = JSONObject().apply {
+                    put("path", proxy.path.ifBlank { "/" })
+                    if (realHost.isNotBlank()) put("host", realHost)
+                    if (proxy.mode.isNotBlank()) put("mode", proxy.mode)
+                }
+                stream.put("xhttpSettings", xhttpObj)
+                stream.put("splithttpSettings", xhttpObj)
+            }
             "http", "h2" -> stream.put("httpSettings", JSONObject().apply {
                 put("path", proxy.path.ifBlank { "/" })
-                val host = proxy.hostHeader.ifBlank { proxy.effectiveSni() }
-                if (host.isNotBlank()) put("host", JSONArray(listOf(host)))
+                if (realHost.isNotBlank()) put("host", JSONArray(listOf(realHost)))
             })
         }
 
@@ -312,17 +702,9 @@ object XrayConfigBuilder {
         if (proxy.dialMode.isNotBlank()) {
             sockopt.put("dialMode", proxy.dialMode)
         }
-        if (antiDpi != null && antiDpi.enabled) {
-            runCatching {
-                val fmObj = JSONObject(antiDpi.finalmask)
-                sockopt.put("finalmask", fmObj)
-            }.onFailure {
-                sockopt.put("fragment", JSONObject().apply {
-                    put("packets", "tlshello")
-                    put("length", "100-200")
-                    put("interval", "1-2")
-                })
-            }
+        val effectiveDialer = dialerProxyOverride ?: if (antiDpi != null && antiDpi.enabled) "fragment" else null
+        if (!effectiveDialer.isNullOrBlank()) {
+            sockopt.put("dialerProxy", effectiveDialer)
         }
         if (sockopt.length() > 0) {
             stream.put("sockopt", sockopt)

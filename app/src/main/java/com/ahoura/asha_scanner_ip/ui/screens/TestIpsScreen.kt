@@ -26,7 +26,7 @@ import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,12 +58,13 @@ import com.ahoura.asha_scanner_ip.ui.theme.RedC
 import com.ahoura.asha_scanner_ip.ui.theme.ShareTechMono
 import com.ahoura.asha_scanner_ip.ui.theme.SurfaceC
 import com.ahoura.asha_scanner_ip.ui.theme.TextMutedC
+import com.ahoura.asha_scanner_ip.ui.theme.TextPrimaryC
 import com.ahoura.asha_scanner_ip.ui.theme.TextSecondaryC
 import com.ahoura.asha_scanner_ip.ui.theme.monoFamily
 
 @Composable
 fun TestIpsScreen(vm: ScanViewModel, onBack: () -> Unit, onStart: () -> Unit) {
-    val state by vm.state.collectAsState()
+    val state by vm.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val cfg = state.scanConfig
     val count = cfg.explicitIps.size
@@ -176,7 +177,7 @@ fun TestIpsScreen(vm: ScanViewModel, onBack: () -> Unit, onStart: () -> Unit) {
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text(s.skipReachability, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Text(s.skipReachability, color = TextPrimaryC, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         Text(s.skipReachabilityDesc, color = TextSecondaryC, fontSize = 10.sp, lineHeight = 13.sp)
                     }
                     Box(

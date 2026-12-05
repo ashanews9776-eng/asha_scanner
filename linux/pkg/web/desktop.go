@@ -19,6 +19,9 @@ func FindFreePort() int {
 }
 
 // LaunchDesktopWindow starts the web server and opens a dedicated native window.
+// Preference order: 1) native WebKitGTK window (built with -tags gtk_native —
+// no browser at all), 2) browser app-mode (Chromium/Brave/Firefox/Epiphany),
+// 3) system default browser via xdg-open.
 func LaunchDesktopWindow(port int) error {
 	url := fmt.Sprintf("http://127.0.0.1:%d", port)
 	srv := NewServer(port)
@@ -32,6 +35,13 @@ func LaunchDesktopWindow(port int) error {
 
 	// Wait 200ms for server socket to bind
 	time.Sleep(200 * time.Millisecond)
+
+	// Preferred: native WebKitGTK window (built with -tags gtk_native —
+	// no browser at all). Falls back to the browser chain when the window
+	// can't open (headless machine, missing webkit at runtime).
+	if err := gtkLaunchNative("Asha Scanner — Linux Desktop", url, 1100, 780); err == nil {
+		return nil
+	}
 
 	// Candidate window browsers in priority order
 	browserBin := ""
@@ -75,6 +85,7 @@ func LaunchDesktopWindow(port int) error {
 
 	fmt.Printf(" [DESKTOP] Launching native window via %s...\n", browserBin)
 	// #nosec G204 — browser resolved via LookPath from a fixed candidate list
-	cmd := &exec.Cmd{Path: browserBin, Args: args}
+	// Args[0] is the program name; without it the first flag (--app=…) was lost.
+	cmd := &exec.Cmd{Path: browserBin, Args: append([]string{browserBin}, args...)}
 	return cmd.Run()
 }

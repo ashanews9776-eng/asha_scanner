@@ -6,7 +6,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import androidx.datastore.preferences.core.emptyPreferences
-import com.ahoura.asha_scanner_ip.ui.i18n.Lang
+import com.ahoura.asha_scanner_ip.core.model.Lang
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
@@ -35,13 +35,19 @@ class SettingsStore(private val context: Context) {
     private val keyWebRtcBlock = booleanPreferencesKey("guard_webrtc_block")
     private val keyIpv6Block = booleanPreferencesKey("guard_ipv6_block")
     private val keyDnsSinkhole = booleanPreferencesKey("guard_dns_sinkhole")
+    private val keyFontScale = stringPreferencesKey("app_font_scale")
+    private val keyAppTheme = stringPreferencesKey("app_theme")
+    private val keySniSpoofEnabled = booleanPreferencesKey("sni_spoof_enabled")
+    private val keySniSpoofDomain = stringPreferencesKey("sni_spoof_domain")
+    private val keySniSpoofOverrideIp = stringPreferencesKey("sni_spoof_override_ip")
 
     private val safePrefsFlow: Flow<androidx.datastore.preferences.core.Preferences> = context.dataStore.data
         .catch { exception ->
+            if (exception is kotlinx.coroutines.CancellationException) throw exception
             if (exception is IOException) {
                 emit(emptyPreferences())
             } else {
-                emit(emptyPreferences())
+                throw exception
             }
         }
 
@@ -49,6 +55,23 @@ class SettingsStore(private val context: Context) {
         when (prefs[keyLang]) {
             Lang.FA.code -> Lang.FA
             else -> Lang.EN   // default to English; Persian is opt-in via the toggle
+        }
+    }
+
+    val fontScale: Flow<com.ahoura.asha_scanner_ip.core.model.FontScaleOption> = safePrefsFlow.map { prefs ->
+        when (prefs[keyFontScale]) {
+            com.ahoura.asha_scanner_ip.core.model.FontScaleOption.LARGE.key -> com.ahoura.asha_scanner_ip.core.model.FontScaleOption.LARGE
+            com.ahoura.asha_scanner_ip.core.model.FontScaleOption.EXTRA_LARGE.key -> com.ahoura.asha_scanner_ip.core.model.FontScaleOption.EXTRA_LARGE
+            else -> com.ahoura.asha_scanner_ip.core.model.FontScaleOption.NORMAL
+        }
+    }
+
+    val appTheme: Flow<com.ahoura.asha_scanner_ip.core.model.AppTheme> = safePrefsFlow.map { prefs ->
+        when (prefs[keyAppTheme]) {
+            com.ahoura.asha_scanner_ip.core.model.AppTheme.LIGHT_CLEAN.key -> com.ahoura.asha_scanner_ip.core.model.AppTheme.LIGHT_CLEAN
+            com.ahoura.asha_scanner_ip.core.model.AppTheme.OLED_HIGH_CONTRAST.key -> com.ahoura.asha_scanner_ip.core.model.AppTheme.OLED_HIGH_CONTRAST
+            com.ahoura.asha_scanner_ip.core.model.AppTheme.DEEP_SLATE.key -> com.ahoura.asha_scanner_ip.core.model.AppTheme.DEEP_SLATE
+            else -> com.ahoura.asha_scanner_ip.core.model.AppTheme.CYBER_NEON
         }
     }
 
@@ -82,6 +105,18 @@ class SettingsStore(private val context: Context) {
     suspend fun setLanguage(lang: Lang) {
         runCatching {
             context.dataStore.edit { it[keyLang] = lang.code }
+        }
+    }
+
+    suspend fun setFontScale(scale: com.ahoura.asha_scanner_ip.core.model.FontScaleOption) {
+        runCatching {
+            context.dataStore.edit { it[keyFontScale] = scale.key }
+        }
+    }
+
+    suspend fun setAppTheme(theme: com.ahoura.asha_scanner_ip.core.model.AppTheme) {
+        runCatching {
+            context.dataStore.edit { it[keyAppTheme] = theme.key }
         }
     }
 
@@ -148,7 +183,8 @@ class SettingsStore(private val context: Context) {
     }
 
     val antiDpiFingerprint: Flow<String> = safePrefsFlow.map { prefs ->
-        prefs[keyAntiDpiFingerprint] ?: "unsafe"
+        val stored = prefs[keyAntiDpiFingerprint]?.trim().orEmpty()
+        if (stored.isBlank() || stored.equals("unsafe", ignoreCase = true)) "chrome" else stored
     }
 
     val antiDpiAlpn: Flow<String> = safePrefsFlow.map { prefs ->
@@ -221,5 +257,31 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setDnsSinkhole(value: Boolean) {
         runCatching { context.dataStore.edit { it[keyDnsSinkhole] = value } }
+    }
+
+    // ── SNI Spoofing & CDN IP Camouflage (Ported and enhanced from Soldier-Client) ──
+
+    val sniSpoofEnabled: Flow<Boolean> = safePrefsFlow.map { prefs ->
+        prefs[keySniSpoofEnabled] ?: false
+    }
+
+    val sniSpoofDomain: Flow<String> = safePrefsFlow.map { prefs ->
+        prefs[keySniSpoofDomain] ?: "speed.cloudflare.com"
+    }
+
+    val sniSpoofOverrideIp: Flow<String> = safePrefsFlow.map { prefs ->
+        prefs[keySniSpoofOverrideIp].orEmpty()
+    }
+
+    suspend fun setSniSpoofEnabled(value: Boolean) {
+        runCatching { context.dataStore.edit { it[keySniSpoofEnabled] = value } }
+    }
+
+    suspend fun setSniSpoofDomain(value: String) {
+        runCatching { context.dataStore.edit { it[keySniSpoofDomain] = value } }
+    }
+
+    suspend fun setSniSpoofOverrideIp(value: String) {
+        runCatching { context.dataStore.edit { it[keySniSpoofOverrideIp] = value } }
     }
 }

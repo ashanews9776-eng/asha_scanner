@@ -21,6 +21,8 @@ import com.ahoura.asha_scanner_ip.core.guard.Tun2SocksManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
@@ -42,11 +44,14 @@ class AshaVpnService : GuardVpnService() {
         const val EXTRA_PROFILE_NAME = "extra_profile_name"
         const val EXTRA_TRANSPORT = "extra_transport"
         const val EXTRA_CHAINED = "extra_chained"
+        const val EXTRA_RELAY_RAW_CONFIG = "extra_relay_raw_config"
+        const val EXTRA_RELAY_CLEAN_IP = "extra_relay_clean_ip"
     }
 
     private var customVpnInterface: ParcelFileDescriptor? = null
     private val stormDnsManager by lazy { StormDnsProcessManager(applicationContext) }
-    private val customScope = CoroutineScope(Dispatchers.IO + Job())
+    private val customScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private var customConnectJob: Job? = null
     private var customTimerJob: Job? = null
     private var customPingJob: Job? = null
     private var customConnectedStartMs: Long = 0L
@@ -56,6 +61,71 @@ class AshaVpnService : GuardVpnService() {
 
     @Volatile
     private var isConnectedAndBridged = false
+
+    /** True while a custom/Aether session runs as a bare SOCKS proxy (no TUN). */
+    @Volatile
+    private var customProxyMode = false
+
+    /**
+     * Completes a SOCKS-proxy-mode session: the engine is up and its listener
+     * is the whole product, so report CONNECTED without building a TUN.
+     */
+    private fun finishProxyOnlySession(profileName: String, port: Int, host: String, isAetherEngine: Boolean) {
+        if (!isCustomActive) return
+        customProxyMode = true
+        com.ahoura.asha_scanner_ip.core.guard.TunnelStatus.isProxyMode = true
+        customConnectedStartMs = System.currentTimeMillis()
+        isConnectedAndBridged = true
+        val where = if (host == "0.0.0.0") {
+            "${CoreConfig.localNetworkAddress(this) ?: host}:$port"
+        } else {
+            "127.0.0.1:$port"
+        }
+        com.ahoura.asha_scanner_ip.core.guard.ConnectionStepsStore.update(
+            com.ahoura.asha_scanner_ip.core.guard.ConnectionPhase.CONNECTED,
+            progressPercent = 100,
+            detail = "SOCKS5 proxy ready on $where",
+            outerLabel = profileName,
+        )
+        sendStatus(STATUS_CONNECTED, profileName)
+        VpnManager.updateStats {
+            it.copy(
+                status = VpnStatus.CONNECTED,
+                connectedDurationSeconds = 0L,
+                errorMessage = null,
+                detailMessage = "SOCKS5 proxy on $where",
+            )
+        }
+        startCustomTimer(isAetherEngine = isAetherEngine, requireTun = false)
+    }
+
+    private fun isValidIpAddress(ip: String): Boolean {
+        if (ip.isBlank()) return false
+        return if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+            android.net.InetAddresses.isNumericAddress(ip)
+        } else {
+            android.util.Patterns.IP_ADDRESS.matcher(ip).matches() ||
+                (ip.contains(":") && runCatching { java.net.InetAddress.getByName(ip) is java.net.Inet6Address }.getOrDefault(false))
+        }
+    }
+
+    private fun clearAetherEnv() {
+        val envs = listOf(
+            "AETHER_ENROLL_ADDRESS", "AETHER_API_ADDRESS", "AETHER_ECH",
+            "AETHER_MASQUE_HTTP2", "AETHER_MASQUE_H2_FRAGMENT", "AETHER_API_FRAGMENT",
+            "AETHER_SOCKS_PROXY", "AETHER_UPSTREAM", "AETHER_PEER",
+            "AETHER_MASQUE_H2_PEER", "AETHER_WG_PEER", "AETHER_MASQUE_MTU",
+            "AETHER_WG_MTU", "AETHER_WOM_MTU", "AETHER_WIW_OUTER_PEER",
+            "AETHER_WIW_INNER_PEER", "AETHER_MASQUE_STARTUP_SECS",
+            "AETHER_MASQUE_VALIDATE_SECS", "AETHER_WG_VALIDATE_SECS",
+            "AETHER_API_CAMO", "AETHER_MASQUE_H2_LARGE_WINDOWS",
+            "AETHER_MASQUE_H2_SOCKET_TUNING", "AETHER_MASQUE_H2_SPEED_PICK",
+            "AETHER_QUIC_TUNED"
+        )
+        for (key in envs) {
+            runCatching { android.system.Os.unsetenv(key) }
+        }
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         try {
@@ -70,13 +140,18 @@ class AshaVpnService : GuardVpnService() {
                     val rawConfig = intent.getStringExtra(EXTRA_RAW_CONFIG) ?: ""
                     val cleanIp = intent.getStringExtra(EXTRA_CLEAN_IP)
                     val profileName = intent.getStringExtra(EXTRA_PROFILE_NAME) ?: "Proxy"
+                    val relayRawConfig = intent.getStringExtra(EXTRA_RELAY_RAW_CONFIG)
+                    val relayCleanIp = intent.getStringExtra(EXTRA_RELAY_CLEAN_IP)
                     val explicitChained = if (intent.hasExtra(EXTRA_CHAINED)) intent.getBooleanExtra(EXTRA_CHAINED, false) else null
 
                     if (transport == "aether24") {
                         // Aether v2.4.0 CLI transport: its own process engine,
-                        // TUN bridged via tun2socks — completely independent of
-                        // the guard transports and the custom-profile path.
+                        // TUN bridged via tun2socks — tear down any active Guard
+                        // tunnel quietly (keeping this service alive and clearing
+                        // stop latches so STATUS_CONNECTED is not suppressed).
                         stopCustomVpn()
+                        stopGuardTunnelQuietly()
+                        resetStopFlagsForSubclassSession()
                         val prefs = getSharedPreferences("settings", MODE_PRIVATE)
                         prefs.edit().putString("default_protocol", transport).apply()
                         startAetherCliVpn(profileName)
@@ -170,14 +245,12 @@ class AshaVpnService : GuardVpnService() {
                         )
                         CoreConfig.ensureCleanH2Peers(this, extraPeers)
 
-                        val enrollHost = if (isManual) {
-                            manualEndpoint.removeSurrounding("[", "]").substringBefore(":")
-                        } else if (!rawCleanCandidate.isNullOrBlank() && CoreConfig.isWarpEndpoint(rawCleanCandidate)) {
-                            rawCleanCandidate.removeSurrounding("[", "]").substringBefore(":")
-                        } else {
-                            "162.159.192.1"
+                        val rawEnrollSource = when {
+                            isManual -> manualEndpoint
+                            !rawCleanCandidate.isNullOrBlank() && CoreConfig.isWarpEndpoint(rawCleanCandidate) -> rawCleanCandidate
+                            else -> null
                         }
-                        val enrollAddress = if (enrollHost.contains(":")) "[$enrollHost]:443" else "$enrollHost:443"
+                        val enrollAddress = CoreConfig.formatEnrollAddress(rawEnrollSource)
                         runCatching { android.system.Os.setenv("AETHER_ENROLL_ADDRESS", enrollAddress, true) }
 
                         val echEnabled = prefs.getBoolean("ech_enabled", false)
@@ -263,7 +336,7 @@ class AshaVpnService : GuardVpnService() {
                             val mtu = MtuConfig.get(this, MtuConfig.Method.WIREGUARD).toString()
                             runCatching { android.system.Os.setenv("AETHER_WG_MTU", mtu, true) }
                         }
-                        if (MtuConfig.isCustom(this, MtuConfig.Method.WOW)) {
+                        if (effectiveProto.lowercase() == "wow" && MtuConfig.isCustom(this, MtuConfig.Method.WOW)) {
                             val mtu = MtuConfig.get(this, MtuConfig.Method.WOW).toString()
                             runCatching {
                                 android.system.Os.setenv("AETHER_WG_MTU", mtu, true)
@@ -275,45 +348,44 @@ class AshaVpnService : GuardVpnService() {
                             android.system.Os.unsetenv("SSL_CERT_DIR")
                         }
 
-                        CoreConfig.refreshPinnedIpsBlocking(this@AshaVpnService, timeoutMs = 800L)
-                        val tunnelIntent = Intent(this, AshaVpnService::class.java).apply {
-                            action = ACTION_CONNECT
+                        customConnectJob?.cancel()
+                        customConnectJob = customScope.launch(Dispatchers.IO) {
+                            CoreConfig.refreshPinnedIpsBlocking(this@AshaVpnService, timeoutMs = 800L)
                             val config = CoreConfig.json(this@AshaVpnService, effectiveProto, cleanIpOverride = chosenEnrollIp)
-                            putExtra(EXTRA_CONFIG, config)
+                            val tunnelIntent = Intent(this@AshaVpnService, AshaVpnService::class.java).apply {
+                                action = ACTION_CONNECT
+                                putExtra(EXTRA_CONFIG, config)
+                            }
+                            kotlinx.coroutines.withContext(Dispatchers.Main) {
+                                startService(tunnelIntent)
+                            }
                         }
-                        return super.onStartCommand(tunnelIntent, flags, startId)
+                        return START_NOT_STICKY
                     } else {
-                        // Custom scanned profile (VLESS/Trojan/StormDNS). The
-                        // disconnect must NOT stopSelf the service — a custom
-                        // session starts immediately after and would be killed
-                        // with it (the "connects then instantly disconnects" bug).
-                        val stopTunnelIntent = Intent(this, AshaVpnService::class.java).apply {
-                            action = ACTION_DISCONNECT
-                            putExtra(EXTRA_KEEP_SERVICE, true)
-                        }
-                        super.onStartCommand(stopTunnelIntent, flags, startId)
-                        startCustomVpn(rawConfig, cleanIp, profileName)
+                        // Custom scanned profile (VLESS/Trojan/StormDNS/Aether).
+                        // Tear down any previous custom OR guard tunnel quietly
+                        // without stopping the service or leaving stop latches set
+                        // (otherwise GuardVpnService.sendStatus suppresses CONNECTED).
+                        stopCustomVpn()
+                        stopGuardTunnelQuietly()
+                        resetStopFlagsForSubclassSession()
+                        startCustomVpn(rawConfig, cleanIp, profileName, relayRawConfig, relayCleanIp)
                         return START_NOT_STICKY
                     }
                 }
                 ACTION_STOP -> {
                     stopCustomVpn()
-                    runCatching { android.system.Os.unsetenv("AETHER_ENROLL_ADDRESS") }
-                    runCatching { android.system.Os.unsetenv("AETHER_ECH") }
-                    runCatching { android.system.Os.unsetenv("AETHER_MASQUE_HTTP2") }
-                    runCatching { android.system.Os.unsetenv("AETHER_MASQUE_H2_FRAGMENT") }
-                    runCatching { android.system.Os.unsetenv("AETHER_API_FRAGMENT") }
-                    runCatching { android.system.Os.unsetenv("AETHER_SOCKS_PROXY") }
-                    runCatching { android.system.Os.unsetenv("AETHER_UPSTREAM") }
-                    runCatching { android.system.Os.unsetenv("AETHER_PEER") }
-                    runCatching { android.system.Os.unsetenv("AETHER_MASQUE_H2_PEER") }
-                    runCatching { android.system.Os.unsetenv("AETHER_WG_PEER") }
-                    runCatching { android.system.Os.unsetenv("AETHER_MASQUE_MTU") }
-                    runCatching { android.system.Os.unsetenv("AETHER_WG_MTU") }
+                    com.ahoura.asha_scanner_ip.core.guard.ConnectionStepsStore.reset()
+                    clearAetherEnv()
                     val stopTunnelIntent = Intent(this, AshaVpnService::class.java).apply {
                         action = ACTION_DISCONNECT
                     }
                     super.onStartCommand(stopTunnelIntent, flags, startId)
+                    runCatching {
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                        getSystemService(android.app.NotificationManager::class.java)?.cancel(1)
+                        stopSelf()
+                    }
                     return START_NOT_STICKY
                 }
                 ACTION_CONNECT -> {
@@ -341,7 +413,13 @@ class AshaVpnService : GuardVpnService() {
         }
     }
 
-    private fun startCustomVpn(rawConfig: String, cleanIp: String?, profileName: String) {
+    private fun startCustomVpn(
+        rawConfig: String,
+        cleanIp: String?,
+        profileName: String,
+        relayRawConfig: String? = null,
+        relayCleanIp: String? = null,
+    ) {
         isCustomActive = true
         isConnectedAndBridged = false
         customConnectedStartMs = System.currentTimeMillis()
@@ -383,15 +461,17 @@ class AshaVpnService : GuardVpnService() {
             )
         }
 
-        customScope.launch {
+        customConnectJob?.cancel()
+        customConnectJob = customScope.launch {
             try {
+                val settings = SettingsStore(applicationContext)
                 // If StormDNS or CottenDNS, start the native DNS tunnel client
                 if (proxy.protocol == Protocol.STORMDNS) {
                     val isCotten = proxy.isCottenDns()
                     val engine = proxy.dnsEngine()
                     val engineName = if (isCotten) "CottenDNS" else "StormDNS"
 
-                    val customText = runCatching { SettingsStore(applicationContext).customDnsResolvers.first() }.getOrDefault("")
+                    val customText = runCatching { settings.customDnsResolvers.first() }.getOrDefault("")
                     val defaultLines = runCatching {
                         applicationContext.assets.open("default_resolvers.txt").bufferedReader().useLines { it.toList() }
                     }.getOrDefault(emptyList())
@@ -404,7 +484,7 @@ class AshaVpnService : GuardVpnService() {
                     // The auto-tuned MTU profile — falls back to the balanced
                     // default when the stored id no longer matches a preset.
                     val tunePreset = runCatching {
-                        SettingsStore(applicationContext).stormPresetId.first()
+                        settings.stormPresetId.first()
                     }.getOrDefault("iran-average")
                         .let { com.ahoura.asha_scanner_ip.core.storm.StormAutoTunePresets.byId(it) }
 
@@ -424,108 +504,93 @@ class AshaVpnService : GuardVpnService() {
                 }
 
                 val bypassIran = runCatching {
-                    SettingsStore(applicationContext).vpnBypassIr.first()
+                    settings.vpnBypassIr.first()
                 }.getOrDefault(true)
-                val dnsIp = runCatching {
-                    SettingsStore(applicationContext).vpnDnsIp.first().trim()
-                }.getOrDefault("1.1.1.1").let { raw ->
-                    if (raw.matches(Regex("[0-9.]+")) || raw.matches(Regex("[0-9a-fA-F:]+"))) raw else "1.1.1.1"
-                }
+                val rawDns = runCatching {
+                    settings.vpnDnsIp.first().trim()
+                }.getOrDefault("1.1.1.1")
+                val dnsIp = if (isValidIpAddress(rawDns)) rawDns else "1.1.1.1"
 
-                val socksPort = if (proxy.protocol == Protocol.AETHER) {
-                    com.ahoura.asha_scanner_ip.core.aether.AetherCliProcessManager.SOCKS_PORT
-                } else {
-                    XrayProcessManager.DEFAULT_SOCKS_PORT
+                // SOCKS-proxy tunnel mode: no TUN, the engine's own listener
+                // IS the product, on the port the user chose. This path used to
+                // ignore the setting and always build a full VPN.
+                val proxyOnly = CoreConfig.proxyOnly(this@AshaVpnService)
+                val socksPort = when {
+                    proxyOnly -> CoreConfig.proxyListenPort(this@AshaVpnService)
+                    proxy.protocol == Protocol.AETHER -> com.ahoura.asha_scanner_ip.core.aether.AetherCliProcessManager.SOCKS_PORT
+                    else -> XrayProcessManager.DEFAULT_SOCKS_PORT
                 }
-                val httpPort = XrayProcessManager.DEFAULT_HTTP_PORT
+                val httpPort = if (socksPort == XrayProcessManager.DEFAULT_HTTP_PORT) {
+                    socksPort + 1
+                } else {
+                    XrayProcessManager.DEFAULT_HTTP_PORT
+                }
+                val listenHost = if (proxyOnly) CoreConfig.proxyBindHost(this@AshaVpnService) else "127.0.0.1"
+
+                var effectivePingTarget = cleanIp?.ifBlank { null } ?: proxy.address
+                var effectivePingSni = proxy.effectiveSni()
 
                 if (proxy.protocol == Protocol.AETHER) {
                     val aetherProto = proxy.encryption.ifBlank { "masque" }
                     val protoLabel = aetherProto.uppercase()
+                    ensureAetherKeysOrThrow(aetherProto, protoLabel)
 
-                    com.ahoura.asha_scanner_ip.core.guard.ConnectionStepsStore.update(
-                        com.ahoura.asha_scanner_ip.core.guard.ConnectionPhase.STARTING,
-                        progressPercent = 25,
-                        detail = "Verifying Cloudflare credentials ($protoLabel)…",
-                        outerLabel = protoLabel,
-                    )
-
-                    sendStatus(STATUS_CONNECTING, "Checking Cloudflare credentials…")
-
-                    val keysReady = com.ahoura.asha_scanner_ip.core.aether.AetherKeyManager.ensureKeysFor(
-                        applicationContext,
-                        aetherProto,
-                    ) { msg ->
-                        sendStatus(STATUS_CONNECTING, msg)
-                        VpnManager.updateStats { s -> s.copy(detailMessage = msg) }
-                        com.ahoura.asha_scanner_ip.core.guard.ConnectionStepsStore.update(
-                            com.ahoura.asha_scanner_ip.core.guard.ConnectionPhase.STARTING,
-                            progressPercent = 40,
-                            detail = msg,
-                            outerLabel = protoLabel,
-                        )
-                    }
-                    if (!keysReady) {
-                        throw IllegalStateException("Failed to provision Cloudflare WARP keys")
-                    }
-
-                    val effectivePeer = if (!cleanIp.isNullOrBlank()) {
+                    val explicitPeer = if (!cleanIp.isNullOrBlank()) {
                         cleanIp
                     } else if (proxy.address.isNotBlank()) {
-                        "${proxy.address}:${if (proxy.port > 0) proxy.port else 443}"
+                        val hostFmt = if (proxy.address.contains(":") && !proxy.address.startsWith("[")) {
+                            "[${proxy.address}]"
+                        } else {
+                            proxy.address
+                        }
+                        "$hostFmt:${if (proxy.port > 0) proxy.port else 443}"
                     } else {
-                        val prefs = getSharedPreferences("settings", MODE_PRIVATE)
-                        val storedClean = prefs.getString("clean_ip", null)?.trim().orEmpty()
-                        if (storedClean.isNotBlank() && CoreConfig.isWarpEndpoint(storedClean)) storedClean else ""
+                        ""
                     }
-
-                    com.ahoura.asha_scanner_ip.core.guard.ConnectionStepsStore.update(
-                        com.ahoura.asha_scanner_ip.core.guard.ConnectionPhase.OUTER,
-                        progressPercent = 55,
-                        detail = if (effectivePeer.isNotBlank()) "Connecting to clean endpoint: $effectivePeer" else "Scanning Cloudflare gateways ($protoLabel)…",
-                        outerLabel = protoLabel,
-                    )
-
-                    val cliSettings = com.ahoura.asha_scanner_ip.core.aether.AetherCliSettings(
+                    val baseSettings = com.ahoura.asha_scanner_ip.core.aether.AetherCliSettings(
                         protocol = aetherProto,
                         socksPort = socksPort,
-                        peer = effectivePeer,
-                        scanMode = if (effectivePeer.isBlank()) proxy.path.ifBlank { "balanced" } else "",
+                        peer = explicitPeer,
+                        scanMode = if (explicitPeer.isBlank()) proxy.path.ifBlank { "balanced" } else "",
                         masqueSni = proxy.sni.ifBlank { "www.cloudflare.com" },
                         fragment = proxy.raw.contains("fragment=1"),
                         quickReconnect = true,
                     )
-                    val args = com.ahoura.asha_scanner_ip.core.aether.AetherCliConfig.buildArgs(cliSettings)
-
-                    val started = com.ahoura.asha_scanner_ip.core.aether.AetherCliProcessManager.start(
-                        applicationContext,
-                        args,
-                        socksPort,
-                    ) { line ->
-                        if (isConnectedAndBridged || !isCustomActive) return@start
-                        val userMsg = when {
-                            line.contains("selected") || line.contains("candidate ok") -> "Candidate gateway selected"
-                            line.contains("connecting") || line.contains("probing") -> "Testing Cloudflare routes…"
-                            line.contains("ready") || line.contains("connected") -> "Secure tunnel established"
-                            else -> null
-                        }
-                        if (userMsg != null) {
-                            VpnManager.updateStats { s -> s.copy(detailMessage = userMsg) }
-                            com.ahoura.asha_scanner_ip.core.guard.ConnectionStepsStore.update(
-                                com.ahoura.asha_scanner_ip.core.guard.ConnectionPhase.INNER,
-                                progressPercent = 70,
-                                detail = userMsg,
-                                outerLabel = protoLabel,
-                            )
-                        }
-                    }
-                    if (!started) {
-                        throw IllegalStateException(
-                            com.ahoura.asha_scanner_ip.core.aether.AetherCliProcessManager.lastError
-                                .ifBlank { "Aether engine failed to start" }
-                        )
-                    }
+                    startAetherCliWithFallback(baseSettings, protoLabel)
                 } else {
+                    val antiDpiEnabled = runCatching { settings.antiDpiEnabled.first() }.getOrDefault(false)
+                    val antiDpiFinalmask = runCatching { settings.antiDpiFinalmask.first() }.getOrDefault("")
+                    val antiDpiFp = runCatching { settings.antiDpiFingerprint.first() }.getOrDefault("chrome")
+                    val antiDpiAlpn = runCatching { settings.antiDpiAlpn.first() }.getOrDefault("h2,http/1.1")
+                    val antiDpiCiphers = runCatching { settings.antiDpiCipherSuites.first() }.getOrDefault("")
+
+                    val sniSpoofEnabled = runCatching { settings.sniSpoofEnabled.first() }.getOrDefault(false)
+                    val sniSpoofDomain = runCatching { settings.sniSpoofDomain.first() }.getOrDefault("")
+                    val sniSpoofOverrideIp = runCatching { settings.sniSpoofOverrideIp.first() }.getOrDefault("")
+
+                    val spoofDomainArg = if (sniSpoofEnabled) sniSpoofDomain.ifBlank { "speed.cloudflare.com" } else null
+                    val spoofIpArg = if (sniSpoofEnabled) sniSpoofOverrideIp.trim().ifBlank { null } else null
+                    if (spoofIpArg != null) effectivePingTarget = spoofIpArg
+                    if (spoofDomainArg != null) effectivePingSni = spoofDomainArg
+
+                    val antiDpiCfg = if (antiDpiEnabled) {
+                        com.ahoura.asha_scanner_ip.core.model.AntiDpiConfig(
+                            enabled = true,
+                            finalmask = antiDpiFinalmask.ifBlank { com.ahoura.asha_scanner_ip.core.model.AntiDpiConfig.DEFAULT_FINALMASK },
+                            fingerprint = antiDpiFp,
+                            alpn = antiDpiAlpn,
+                            cipherSuites = antiDpiCiphers,
+                        )
+                    } else null
+
+                    val routingCfg = runCatching {
+                        com.ahoura.asha_scanner_ip.data.RoutingStore(applicationContext).routingConfig.first()
+                    }.getOrDefault(com.ahoura.asha_scanner_ip.core.model.RoutingConfig())
+
+                    val relayProxy = relayRawConfig?.takeIf { it.isNotBlank() }?.let { raw ->
+                        runCatching { ProxyParser.parse(raw) }.getOrNull()
+                    }
+
                     val configJson = XrayConfigBuilder.buildClientVpnJson(
                         proxy = proxy,
                         candidateIp = cleanIp,
@@ -534,6 +599,13 @@ class AshaVpnService : GuardVpnService() {
                         bypassIran = bypassIran,
                         dnsServers = listOf(dnsIp, "8.8.8.8"),
                         includeTun = false,
+                        antiDpi = antiDpiCfg,
+                        sniSpoofDomain = spoofDomainArg,
+                        sniSpoofOverrideIp = spoofIpArg,
+                        listenHost = listenHost,
+                        routingConfig = routingCfg,
+                        relayProxy = relayProxy,
+                        relayCandidateIp = relayCleanIp,
                     )
 
                     val started = XrayProcessManager.start(applicationContext, configJson, socksPort)
@@ -542,11 +614,25 @@ class AshaVpnService : GuardVpnService() {
                     }
                 }
 
+                VpnManager.sessionSocksPort = socksPort
+                if (proxyOnly) {
+                    finishProxyOnlySession(profileName, socksPort, listenHost, isAetherEngine = proxy.protocol == Protocol.AETHER)
+                    if (proxy.protocol != Protocol.AETHER) {
+                        startCustomPing(effectivePingTarget, proxy.port, effectivePingSni)
+                    } else {
+                        startAetherPing()
+                    }
+                    return@launch
+                }
+
                 // Start UDP/SOCKS front-end to translate badvpn udpgw to SOCKS5 UDP ASSOCIATE
                 runCatching { com.ahoura.asha_scanner_ip.core.guard.ShardSocksFront.stop() }
                 val frontStarted = com.ahoura.asha_scanner_ip.core.guard.ShardSocksFront.start(
                     socksPort,
                     listOf(dnsIp, "8.8.8.8"),
+                    // A real xray/Aether upstream relays full-size UDP; the
+                    // 500-byte ceiling exists for SHARD's WebSocket nodes only.
+                    maxUdpPayload = com.ahoura.asha_scanner_ip.core.guard.ShardSocksFront.FULL_UDP_PAYLOAD,
                 )
                 if (!frontStarted) {
                     throw IllegalStateException("Failed to start UDP front-end on port ${com.ahoura.asha_scanner_ip.core.guard.ShardSocksFront.LISTEN_PORT}")
@@ -561,6 +647,17 @@ class AshaVpnService : GuardVpnService() {
                 builder.addAddress(privateAddr.ipAddress, privateAddr.prefixLength)
                 builder.addRoute("0.0.0.0", 0)
                 builder.addRoute(privateAddr.subnet, privateAddr.prefixLength)
+
+                val ipv6Block = runCatching { settings.ipv6Block.first() }.getOrDefault(false)
+                if (ipv6Block) {
+                    runCatching {
+                        builder.addAddress("fd00::1", 64)
+                        builder.addRoute("::", 0)
+                    }.onFailure { e ->
+                        android.util.Log.w("AshaVpnService", "Failed to bind IPv6 blackhole address to TUN: ${e.message}")
+                    }
+                }
+
                 // lwIP resolver is the sole DNS server on the TUN interface:
                 // badvpn intercepts queries to this router address with FLAG_DNS and
                 // routes them through ShardSocksFront to the encrypted upstream SOCKS5
@@ -578,12 +675,27 @@ class AshaVpnService : GuardVpnService() {
                     outerLabel = profileName,
                 )
 
-                // Bridge TUN to ShardSocksFront.LISTEN_PORT (which relays TCP/UDP/DNS to socksPort)
+                val quicBlock = runCatching { settings.quicBlock.first() }.getOrDefault(false)
+                val webrtcBlock = runCatching { settings.webRtcBlock.first() }.getOrDefault(false)
+                val dnsSinkhole = runCatching { settings.dnsSinkhole.first() }.getOrDefault(false)
+
+                com.ahoura.asha_scanner_ip.core.guard.TunPacketFilter.applyFlags(
+                    sinkhole = dnsSinkhole,
+                    webRtc = webrtcBlock,
+                    quic = quicBlock,
+                    ipv6 = ipv6Block,
+                )
+                val filteredPfd = com.ahoura.asha_scanner_ip.core.guard.TunPacketFilter.attach(pfd, Tun2SocksManager.SHARD_TUNNEL_MTU)
+
+                // Bridge TUN to ShardSocksFront.LISTEN_PORT (which relays TCP/UDP/DNS to socksPort).
+                // Tun2SocksManager.start duplicates filteredPfd internally, so close the
+                // original socketpair handle right after start() returns to avoid fd leaks.
                 val bridged = Tun2SocksManager.start(
-                    pfd,
+                    filteredPfd,
                     com.ahoura.asha_scanner_ip.core.guard.ShardSocksFront.LISTEN_PORT,
                     mtu = Tun2SocksManager.SHARD_TUNNEL_MTU,
                 )
+                if (filteredPfd !== pfd) runCatching { filteredPfd.close() }
                 if (!bridged) {
                     val detail = Tun2SocksManager.lastError.ifBlank { "Failed to bridge TUN to SOCKS5 via tun2socks" }
                     throw IllegalStateException(detail)
@@ -592,6 +704,9 @@ class AshaVpnService : GuardVpnService() {
                 // A stop that raced the establish must win, or tun2socks would
                 // re-arm after stopCustomVpn() tore it down.
                 if (!isCustomActive) {
+                    Tun2SocksManager.stop()
+                    com.ahoura.asha_scanner_ip.core.guard.TunPacketFilter.stop()
+                    runCatching { com.ahoura.asha_scanner_ip.core.guard.ShardSocksFront.stop() }
                     runCatching { pfd.close() }
                     customVpnInterface = null
                     return@launch
@@ -616,14 +731,17 @@ class AshaVpnService : GuardVpnService() {
                     )
                 }
 
-                startCustomTimer()
+                startCustomTimer(isAetherEngine = proxy.protocol == Protocol.AETHER)
                 if (proxy.protocol == Protocol.AETHER) {
                     startAetherPing()
                 } else {
-                    startCustomPing(proxy, cleanIp)
+                    startCustomPing(effectivePingTarget, proxy.port, effectivePingSni)
                 }
 
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
+                if (!isCustomActive) return@launch
                 val err = e.message ?: "Connection failed"
                 sendStatus(STATUS_FAILED, err)
                 VpnManager.updateStats {
@@ -640,7 +758,7 @@ class AshaVpnService : GuardVpnService() {
         }
     }
 
-    private fun startCustomTimer() {
+    private fun startCustomTimer(isAetherEngine: Boolean = false, requireTun: Boolean = true) {
         customTimerJob?.cancel()
         customTimerJob = customScope.launch {
             var lastRx = com.ahoura.asha_scanner_ip.core.guard.ShardSocksFront.sessionRx
@@ -649,16 +767,19 @@ class AshaVpnService : GuardVpnService() {
 
             while (isActive && isCustomActive) {
                 delay(1000)
-                val engineRunning = if (com.ahoura.asha_scanner_ip.core.aether.AetherCliProcessManager.isRunning) {
-                    true
+                val engineRunning = if (isAetherEngine) {
+                    com.ahoura.asha_scanner_ip.core.aether.AetherCliProcessManager.isRunning
                 } else {
                     XrayProcessManager.isRunning
                 }
-                if (!engineRunning || !Tun2SocksManager.isRunning) {
-                    val err = if (com.ahoura.asha_scanner_ip.core.aether.AetherCliProcessManager.isRunning) {
-                        com.ahoura.asha_scanner_ip.core.aether.AetherCliProcessManager.lastError.ifBlank { "Aether process exited unexpectedly" }
-                    } else {
-                        XrayProcessManager.lastError.ifBlank { "VPN engine process exited unexpectedly" }
+                if (!engineRunning || (requireTun && !Tun2SocksManager.isRunning)) {
+                    val err = when {
+                        engineRunning && requireTun && !Tun2SocksManager.isRunning ->
+                            Tun2SocksManager.lastError.ifBlank { "TUN routing stopped unexpectedly" }
+                        isAetherEngine ->
+                            com.ahoura.asha_scanner_ip.core.aether.AetherCliProcessManager.lastError.ifBlank { "Aether process exited unexpectedly" }
+                        else ->
+                            XrayProcessManager.lastError.ifBlank { "VPN engine process exited unexpectedly" }
                     }
                     sendStatus(STATUS_FAILED, err)
                     VpnManager.updateStats {
@@ -696,12 +817,9 @@ class AshaVpnService : GuardVpnService() {
         }
     }
 
-    private fun startCustomPing(proxy: ProxyConfig, cleanIp: String?) {
+    private fun startCustomPing(target: String, port: Int, sni: String) {
         customPingJob?.cancel()
         customPingJob = customScope.launch {
-            val target = cleanIp?.ifBlank { null } ?: proxy.address
-            val port = proxy.port
-            val sni = proxy.effectiveSni()
             while (isActive && isCustomActive) {
                 // Battery saving: if screen is off, suspend ping measurement completely
                 // to allow cellular modem / Wi-Fi to enter low-power sleep state.
@@ -724,13 +842,22 @@ class AshaVpnService : GuardVpnService() {
         val wasRunningCustom = isCustomActive
         isCustomActive = false
         isConnectedAndBridged = false
+        VpnManager.sessionSocksPort = null
+        if (customProxyMode) {
+            customProxyMode = false
+            com.ahoura.asha_scanner_ip.core.guard.TunnelStatus.isProxyMode = false
+        }
+        customConnectJob?.cancel()
+        customConnectJob = null
         customTimerJob?.cancel()
         customPingJob?.cancel()
         customTimerJob = null
         customPingJob = null
 
-        com.ahoura.asha_scanner_ip.core.guard.TunPacketFilter.stop()
+        // Signal tun2socks to stop BEFORE closing TunPacketFilter/TUN so the
+        // native reactor begins unwinding immediately.
         Tun2SocksManager.stop()
+        com.ahoura.asha_scanner_ip.core.guard.TunPacketFilter.stop()
         runCatching { com.ahoura.asha_scanner_ip.core.guard.ShardSocksFront.stop() }
         XrayProcessManager.stop()
         runCatching { stormDnsManager.stop() }
@@ -740,6 +867,7 @@ class AshaVpnService : GuardVpnService() {
 
         runCatching { customVpnInterface?.close() }
         customVpnInterface = null
+        com.ahoura.asha_scanner_ip.core.guard.ConnectionStepsStore.reset()
 
         // Only a session this service was ACTUALLY running may report
         // DISCONNECTED. On a guard-transport connect this runs BEFORE the new
@@ -759,6 +887,132 @@ class AshaVpnService : GuardVpnService() {
                 it.copy(connectedDurationSeconds = 0L)
             }
         }
+    }
+
+    private suspend fun ensureAetherKeysOrThrow(protocol: String, protoLabel: String) {
+        com.ahoura.asha_scanner_ip.core.guard.ConnectionStepsStore.update(
+            com.ahoura.asha_scanner_ip.core.guard.ConnectionPhase.STARTING,
+            progressPercent = 25,
+            detail = "Verifying Cloudflare credentials ($protoLabel)…",
+            outerLabel = protoLabel,
+        )
+        sendStatus(STATUS_CONNECTING, "Checking Cloudflare credentials…")
+
+        val keysReady = com.ahoura.asha_scanner_ip.core.aether.AetherKeyManager.ensureKeysFor(
+            applicationContext,
+            protocol,
+        ) { msg ->
+            sendStatus(STATUS_CONNECTING, msg)
+            VpnManager.updateStats { s -> s.copy(detailMessage = msg) }
+            com.ahoura.asha_scanner_ip.core.guard.ConnectionStepsStore.update(
+                com.ahoura.asha_scanner_ip.core.guard.ConnectionPhase.STARTING,
+                progressPercent = 40,
+                detail = msg,
+                outerLabel = protoLabel,
+            )
+        }
+        if (!keysReady) {
+            val detail = com.ahoura.asha_scanner_ip.core.aether.AetherKeyManager.lastError.trim()
+            val reason = if (detail.isNotBlank()) "Failed to provision Cloudflare WARP keys: $detail"
+            else "Failed to provision Cloudflare WARP keys"
+            throw IllegalStateException(reason)
+        }
+    }
+
+    private fun startAetherCliWithFallback(
+        baseSettings: com.ahoura.asha_scanner_ip.core.aether.AetherCliSettings,
+        protoLabel: String,
+    ) {
+        val prefs = getSharedPreferences("settings", MODE_PRIVATE)
+        val storedClean = prefs.getString("clean_ip", null)?.trim().orEmpty()
+        val autoCleanPeer = if (baseSettings.peer.isBlank() &&
+            storedClean.isNotBlank() &&
+            CoreConfig.isWarpEndpoint(storedClean)
+        ) {
+            CoreConfig.formatPeerForProtocol(storedClean, baseSettings.protocol).orEmpty()
+        } else {
+            ""
+        }
+
+        val initial = if (autoCleanPeer.isNotEmpty()) {
+            baseSettings.copy(peer = autoCleanPeer, scanMode = "")
+        } else {
+            baseSettings
+        }
+
+        val candidates = mutableListOf(initial)
+        // If we auto-injected a cached clean_ip and it fails on the current carrier,
+        // fall back to built-in gateway auto-scan instead of hard failing.
+        if (autoCleanPeer.isNotEmpty()) {
+            candidates += baseSettings.copy(
+                peer = "",
+                scanMode = baseSettings.scanMode.ifBlank { "balanced" },
+                quickReconnect = false,
+            )
+        }
+        // If fragmentation was off on a non-MCI carrier (e.g. v2.4 default) and failed,
+        // retry once with TLS ClientHello fragmentation enabled for auto scan.
+        if (!initial.fragment && !AshaCarrier.isMci(applicationContext)) {
+            candidates += baseSettings.copy(
+                peer = if (autoCleanPeer.isEmpty()) baseSettings.peer else "",
+                scanMode = if (baseSettings.peer.isBlank() || autoCleanPeer.isNotEmpty()) {
+                    baseSettings.scanMode.ifBlank { "balanced" }
+                } else "",
+                fragment = true,
+                quickReconnect = false,
+            )
+        }
+
+        val logCallback: (String) -> Unit = { line ->
+            if (!isConnectedAndBridged && isCustomActive) {
+                val userMsg = when {
+                    line.contains("selected") || line.contains("candidate ok") -> "Candidate gateway selected"
+                    line.contains("connecting") || line.contains("probing") -> "Testing Cloudflare routes…"
+                    line.contains("ready") || line.contains("connected") -> "Secure tunnel established"
+                    else -> null
+                }
+                if (userMsg != null) {
+                    VpnManager.updateStats { s -> s.copy(detailMessage = userMsg) }
+                    com.ahoura.asha_scanner_ip.core.guard.ConnectionStepsStore.update(
+                        com.ahoura.asha_scanner_ip.core.guard.ConnectionPhase.INNER,
+                        progressPercent = 70,
+                        detail = userMsg,
+                        outerLabel = protoLabel,
+                    )
+                }
+            }
+        }
+
+        for ((idx, attempt) in candidates.withIndex()) {
+            if (!isCustomActive) return
+            val stepDetail = when {
+                idx > 0 -> "Retrying Cloudflare gateway scan ($protoLabel)…"
+                attempt.peer.isNotBlank() -> "Connecting to clean endpoint: ${attempt.peer}"
+                else -> "Scanning Cloudflare gateways ($protoLabel)…"
+            }
+            com.ahoura.asha_scanner_ip.core.guard.ConnectionStepsStore.update(
+                com.ahoura.asha_scanner_ip.core.guard.ConnectionPhase.OUTER,
+                progressPercent = 55,
+                detail = stepDetail,
+                outerLabel = protoLabel,
+            )
+
+            val args = com.ahoura.asha_scanner_ip.core.aether.AetherCliConfig.buildArgs(attempt)
+            if (com.ahoura.asha_scanner_ip.core.aether.AetherCliProcessManager.start(
+                    applicationContext,
+                    args,
+                    attempt.socksPort,
+                    logCallback,
+                )
+            ) {
+                return
+            }
+        }
+
+        throw IllegalStateException(
+            com.ahoura.asha_scanner_ip.core.aether.AetherCliProcessManager.lastError
+                .ifBlank { "Aether engine failed to start" }
+        )
     }
 
     /**
@@ -795,91 +1049,35 @@ class AshaVpnService : GuardVpnService() {
             )
         }
 
-        customScope.launch {
+        customConnectJob?.cancel()
+        customConnectJob = customScope.launch {
             try {
                 val settings = SettingsStore(applicationContext)
+                val proxyOnly = CoreConfig.proxyOnly(this@AshaVpnService)
                 val cliSettings = com.ahoura.asha_scanner_ip.core.aether.AetherCliConfig.fromJson(
                     json = runCatching { settings.aether24Json.first() }.getOrDefault("{}"),
                     identityFile = "",
-                    socksPort = com.ahoura.asha_scanner_ip.core.aether.AetherCliProcessManager.SOCKS_PORT,
+                    socksPort = if (proxyOnly) {
+                        CoreConfig.proxyListenPort(this@AshaVpnService)
+                    } else {
+                        com.ahoura.asha_scanner_ip.core.aether.AetherCliProcessManager.SOCKS_PORT
+                    },
                 )
 
                 val protoLabel = cliSettings.protocol.uppercase()
+                ensureAetherKeysOrThrow(cliSettings.protocol, protoLabel)
 
-                com.ahoura.asha_scanner_ip.core.guard.ConnectionStepsStore.update(
-                    com.ahoura.asha_scanner_ip.core.guard.ConnectionPhase.STARTING,
-                    progressPercent = 25,
-                    detail = "Verifying Cloudflare credentials ($protoLabel)…",
-                    outerLabel = protoLabel,
-                )
-
-                sendStatus(STATUS_CONNECTING, "Checking Cloudflare credentials…")
-                val keysReady = com.ahoura.asha_scanner_ip.core.aether.AetherKeyManager.ensureKeysFor(
-                    applicationContext,
-                    cliSettings.protocol,
-                ) { msg ->
-                    sendStatus(STATUS_CONNECTING, msg)
-                    VpnManager.updateStats { s -> s.copy(detailMessage = msg) }
-                    com.ahoura.asha_scanner_ip.core.guard.ConnectionStepsStore.update(
-                        com.ahoura.asha_scanner_ip.core.guard.ConnectionPhase.STARTING,
-                        progressPercent = 40,
-                        detail = msg,
-                        outerLabel = protoLabel,
-                    )
-                }
-                if (!keysReady) {
-                    throw IllegalStateException("Failed to provision Cloudflare WARP keys")
-                }
-
-                // If no manual peer is set, inspect stored clean IP candidate
-                val cleanCandidate = if (cliSettings.peer.isNotBlank()) {
-                    cliSettings.peer
-                } else {
-                    val prefs = getSharedPreferences("settings", MODE_PRIVATE)
-                    val storedClean = prefs.getString("clean_ip", null)?.trim().orEmpty()
-                    if (storedClean.isNotBlank() && CoreConfig.isWarpEndpoint(storedClean)) storedClean else ""
-                }
-
-                val finalSettings = cliSettings.copy(
-                    peer = cleanCandidate,
-                    scanMode = if (cleanCandidate.isBlank()) "balanced" else "",
+                val baseSettings = cliSettings.copy(
+                    scanMode = if (cliSettings.peer.isBlank()) cliSettings.scanMode.ifBlank { "balanced" } else cliSettings.scanMode,
                     quickReconnect = true,
                 )
-                val args = com.ahoura.asha_scanner_ip.core.aether.AetherCliConfig.buildArgs(finalSettings)
-
-                com.ahoura.asha_scanner_ip.core.guard.ConnectionStepsStore.update(
-                    com.ahoura.asha_scanner_ip.core.guard.ConnectionPhase.OUTER,
-                    progressPercent = 55,
-                    detail = if (cleanCandidate.isNotBlank()) "Connecting to clean endpoint: $cleanCandidate" else "Scanning Cloudflare gateways ($protoLabel)…",
-                    outerLabel = protoLabel,
-                )
-
-                val started = com.ahoura.asha_scanner_ip.core.aether.AetherCliProcessManager.start(
-                    applicationContext, args,
-                    com.ahoura.asha_scanner_ip.core.aether.AetherCliProcessManager.SOCKS_PORT,
-                ) { line ->
-                    if (isConnectedAndBridged || !isCustomActive) return@start
-                    val userMsg = when {
-                        line.contains("selected") || line.contains("candidate ok") -> "Candidate gateway selected"
-                        line.contains("connecting") || line.contains("probing") -> "Testing Cloudflare routes…"
-                        line.contains("ready") || line.contains("connected") -> "Secure tunnel established"
-                        else -> null
-                    }
-                    if (userMsg != null) {
-                        VpnManager.updateStats { s -> s.copy(detailMessage = userMsg) }
-                        com.ahoura.asha_scanner_ip.core.guard.ConnectionStepsStore.update(
-                            com.ahoura.asha_scanner_ip.core.guard.ConnectionPhase.INNER,
-                            progressPercent = 70,
-                            detail = userMsg,
-                            outerLabel = protoLabel,
-                        )
-                    }
-                }
-                if (!started) {
-                    throw IllegalStateException(
-                        com.ahoura.asha_scanner_ip.core.aether.AetherCliProcessManager.lastError
-                            .ifBlank { "Aether engine failed to start" }
-                    )
+                startAetherCliWithFallback(baseSettings, protoLabel)
+                VpnManager.sessionSocksPort = cliSettings.socksPort
+                if (proxyOnly) {
+                    // The CLI binds loopback only, so LAN sharing is not offered here.
+                    finishProxyOnlySession(profileName, cliSettings.socksPort, "127.0.0.1", isAetherEngine = true)
+                    startAetherPing()
+                    return@launch
                 }
 
                 com.ahoura.asha_scanner_ip.core.guard.ConnectionStepsStore.update(
@@ -889,14 +1087,15 @@ class AshaVpnService : GuardVpnService() {
                     outerLabel = protoLabel,
                 )
 
-                val dnsIp = runCatching { settings.vpnDnsIp.first().trim() }.getOrDefault("1.1.1.1")
-                    .let { raw -> if (raw.matches(Regex("[0-9.]+")) || raw.matches(Regex("[0-9a-fA-F:]+"))) raw else "1.1.1.1" }
+                val rawDns = runCatching { settings.vpnDnsIp.first().trim() }.getOrDefault("1.1.1.1")
+                val dnsIp = if (isValidIpAddress(rawDns)) rawDns else "1.1.1.1"
 
-                val aetherSocksPort = com.ahoura.asha_scanner_ip.core.aether.AetherCliProcessManager.SOCKS_PORT
+                val aetherSocksPort = cliSettings.socksPort
                 runCatching { com.ahoura.asha_scanner_ip.core.guard.ShardSocksFront.stop() }
                 val frontStarted = com.ahoura.asha_scanner_ip.core.guard.ShardSocksFront.start(
                     aetherSocksPort,
                     listOf(dnsIp, "8.8.8.8"),
+                    maxUdpPayload = com.ahoura.asha_scanner_ip.core.guard.ShardSocksFront.FULL_UDP_PAYLOAD,
                 )
                 if (!frontStarted) {
                     throw IllegalStateException("Failed to start UDP front-end on port ${com.ahoura.asha_scanner_ip.core.guard.ShardSocksFront.LISTEN_PORT}")
@@ -910,6 +1109,17 @@ class AshaVpnService : GuardVpnService() {
                 builder.addAddress(privateAddr.ipAddress, privateAddr.prefixLength)
                 builder.addRoute("0.0.0.0", 0)
                 builder.addRoute(privateAddr.subnet, privateAddr.prefixLength)
+
+                val ipv6Block = runCatching { settings.ipv6Block.first() }.getOrDefault(false)
+                if (ipv6Block) {
+                    runCatching {
+                        builder.addAddress("fd00::1", 64)
+                        builder.addRoute("::", 0)
+                    }.onFailure { e ->
+                        android.util.Log.w("AshaVpnService", "Failed to bind IPv6 blackhole address to TUN: ${e.message}")
+                    }
+                }
+
                 // lwIP resolver is the sole DNS server on the TUN interface:
                 // badvpn intercepts queries to this router address with FLAG_DNS and
                 // routes them through ShardSocksFront to the encrypted upstream SOCKS5
@@ -920,14 +1130,33 @@ class AshaVpnService : GuardVpnService() {
                 val pfd = builder.establish() ?: throw IllegalStateException("VPN Builder.establish() returned null")
                 customVpnInterface = pfd
 
+                val quicBlock = runCatching { settings.quicBlock.first() }.getOrDefault(false)
+                val webrtcBlock = runCatching { settings.webRtcBlock.first() }.getOrDefault(false)
+                val dnsSinkhole = runCatching { settings.dnsSinkhole.first() }.getOrDefault(false)
+
+                com.ahoura.asha_scanner_ip.core.guard.TunPacketFilter.applyFlags(
+                    sinkhole = dnsSinkhole,
+                    webRtc = webrtcBlock,
+                    quic = quicBlock,
+                    ipv6 = ipv6Block,
+                )
+                val filteredPfd = com.ahoura.asha_scanner_ip.core.guard.TunPacketFilter.attach(pfd, Tun2SocksManager.SHARD_TUNNEL_MTU)
+
                 val bridged = Tun2SocksManager.start(
-                    pfd,
+                    filteredPfd,
                     com.ahoura.asha_scanner_ip.core.guard.ShardSocksFront.LISTEN_PORT,
                     mtu = Tun2SocksManager.SHARD_TUNNEL_MTU,
                 )
-                if (!bridged) throw IllegalStateException("Failed to bridge TUN to SOCKS5 via tun2socks")
+                if (filteredPfd !== pfd) runCatching { filteredPfd.close() }
+                if (!bridged) {
+                    val detail = Tun2SocksManager.lastError.ifBlank { "Failed to bridge TUN to SOCKS5 via tun2socks" }
+                    throw IllegalStateException(detail)
+                }
 
                 if (!isCustomActive) {
+                    Tun2SocksManager.stop()
+                    com.ahoura.asha_scanner_ip.core.guard.TunPacketFilter.stop()
+                    runCatching { com.ahoura.asha_scanner_ip.core.guard.ShardSocksFront.stop() }
                     runCatching { pfd.close() }
                     customVpnInterface = null
                     return@launch
@@ -951,9 +1180,12 @@ class AshaVpnService : GuardVpnService() {
                         detailMessage = "Connected ✓",
                     )
                 }
-                startCustomTimer()
+                startCustomTimer(isAetherEngine = true)
                 startAetherPing()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
+                if (!isCustomActive) return@launch
                 val err = e.message ?: "Connection to Aether failed"
                 sendStatus(STATUS_FAILED, err)
                 VpnManager.updateStats {
@@ -979,8 +1211,9 @@ class AshaVpnService : GuardVpnService() {
                     continue
                 }
                 val ep = com.ahoura.asha_scanner_ip.core.aether.AetherCliProcessManager.lastSelectedEndpoint
-                val target = if (ep.isNotBlank()) ep.substringBefore(":") else "1.1.1.1"
-                val port = if (ep.contains(":")) ep.substringAfter(":").toIntOrNull() ?: 443 else 443
+                val parsed = CoreConfig.splitHostPort(ep)
+                val target = parsed?.first ?: "1.1.1.1"
+                val port = parsed?.second ?: 443
                 val ping = VpnManager.measurePingDirect(target, port, "www.cloudflare.com")
                 VpnManager.updateStats {
                     if (it.status == VpnStatus.CONNECTED) {
@@ -992,11 +1225,19 @@ class AshaVpnService : GuardVpnService() {
         }
     }
 
+    override fun onRevoke() {
+        stopCustomVpn()
+        super.onRevoke()
+    }
+
     override fun onDestroy() {
         stopCustomVpn()
-        runCatching { android.system.Os.unsetenv("AETHER_ENROLL_ADDRESS") }
-        runCatching { android.system.Os.unsetenv("AETHER_API_ADDRESS") }
-        runCatching { android.system.Os.unsetenv("AETHER_ECH") }
+        customConnectJob?.cancel()
+        customScope.cancel()
+        clearAetherEnv()
+        runCatching {
+            getSystemService(android.app.NotificationManager::class.java)?.cancel(1)
+        }
         super.onDestroy()
     }
 }

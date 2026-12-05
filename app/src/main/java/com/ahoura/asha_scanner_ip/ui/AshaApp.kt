@@ -12,10 +12,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.snapshots.SnapshotStateList
+import androidx.compose.runtime.toMutableStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -40,7 +44,7 @@ import com.ahoura.asha_scanner_ip.ui.screens.ResultsScreen
 import com.ahoura.asha_scanner_ip.ui.screens.ScanLiveScreen
 import com.ahoura.asha_scanner_ip.ui.screens.TestIpsScreen
 
-enum class Route { HOME, QUICK, CUSTOM, TEST, DISCOVER, LIVE, RESULTS, VPN, DNS, ABOUT, SPLIT_TUNNEL, SPEEDTEST }
+enum class Route { HOME, QUICK, CUSTOM, TEST, DISCOVER, LIVE, RESULTS, VPN, DNS, ABOUT, SPLIT_TUNNEL, SPEEDTEST, DOMAIN_RESOLVER, ROUTING }
 
 const val TELEGRAM_HANDLE = "@asha_news2"
 const val TELEGRAM_URL = "https://t.me/asha_news2"
@@ -48,7 +52,20 @@ const val TELEGRAM_URL = "https://t.me/asha_news2"
 @Composable
 fun AshaApp(vm: ScanViewModel) {
     val context = androidx.compose.ui.platform.LocalContext.current
-    val stack = remember { mutableStateListOf(Route.HOME) }
+    val stack = rememberSaveable(
+        saver = listSaver<SnapshotStateList<Route>, String>(
+            save = { list -> list.map { it.name } },
+            restore = { saved ->
+                val routes = saved.mapNotNull { name ->
+                    runCatching { Route.valueOf(name) }.getOrNull()
+                }
+                if (routes.isEmpty()) mutableStateListOf(Route.HOME)
+                else routes.toMutableStateList()
+            }
+        )
+    ) {
+        mutableStateListOf(Route.HOME)
+    }
     val current = stack.last()
 
     fun push(r: Route) { stack.add(r) }
@@ -56,11 +73,23 @@ fun AshaApp(vm: ScanViewModel) {
     fun back() { if (stack.size > 1) stack.removeAt(stack.lastIndex) }
     fun home() { stack.clear(); stack.add(Route.HOME) }
 
-    val lang by vm.language.collectAsState()
-    val state by vm.state.collectAsState()
+    val lang by vm.language.collectAsStateWithLifecycle(initialValue = Lang.EN)
+    val appTheme by vm.appTheme.collectAsStateWithLifecycle(initialValue = com.ahoura.asha_scanner_ip.core.model.AppTheme.CYBER_NEON)
+    val fontScale by vm.fontScale.collectAsStateWithLifecycle(initialValue = com.ahoura.asha_scanner_ip.core.model.FontScaleOption.NORMAL)
+    val state by vm.state.collectAsStateWithLifecycle()
     val direction = if (lang == Lang.FA) LayoutDirection.Rtl else LayoutDirection.Ltr
 
-    val vpnStats by com.ahoura.asha_scanner_ip.core.vpn.VpnManager.stats.collectAsState()
+    LaunchedEffect(appTheme) {
+        com.ahoura.asha_scanner_ip.ui.theme.currentAppTheme = appTheme
+    }
+
+    val currentDensity = androidx.compose.ui.platform.LocalDensity.current
+    val scaledDensity = androidx.compose.ui.unit.Density(
+        density = currentDensity.density,
+        fontScale = currentDensity.fontScale * fontScale.multiplier,
+    )
+
+    val vpnStats by com.ahoura.asha_scanner_ip.core.vpn.VpnManager.stats.collectAsStateWithLifecycle()
     val isVpnActive = vpnStats.status == com.ahoura.asha_scanner_ip.core.vpn.VpnStatus.CONNECTING ||
                       vpnStats.status == com.ahoura.asha_scanner_ip.core.vpn.VpnStatus.CONNECTED
 
@@ -72,6 +101,7 @@ fun AshaApp(vm: ScanViewModel) {
         LocalLayoutDirection provides direction,
         LocalLang provides lang,
         LocalStrings provides stringsFor(lang),
+        androidx.compose.ui.platform.LocalDensity provides scaledDensity,
     ) {
         Asha_scanner_ipTheme(lang = lang) {
             CyberBackground(animated = animatedBg) {
@@ -84,6 +114,7 @@ fun AshaApp(vm: ScanViewModel) {
                         CyberNavBar(
                             currentRoute = current,
                             visible = isNavBarVisible,
+                            vpnConnected = vpnStats.status.isConnected,
                             onNavigate = { targetRoute ->
                                 if (targetRoute == current) return@CyberNavBar
                                 if (targetRoute == Route.HOME) {
@@ -124,6 +155,7 @@ fun AshaApp(vm: ScanViewModel) {
                                     onSpeedTest = { push(Route.SPEEDTEST) },
                                     onAbout = { push(Route.ABOUT) },
                                     onToggleLang = { vm.toggleLanguage() },
+                                    onDomainResolver = { push(Route.DOMAIN_RESOLVER) },
                                 )
                                 Route.QUICK -> QuickScanScreen(
                                     vm = vm, onBack = ::back,
@@ -161,6 +193,7 @@ fun AshaApp(vm: ScanViewModel) {
                                     onBack = ::back,
                                     onSplitTunnel = { push(Route.SPLIT_TUNNEL) },
                                     onSpeedTest = { push(Route.SPEEDTEST) },
+                                    onRoutingRules = { push(Route.ROUTING) },
                                 )
                                 Route.DNS -> com.ahoura.asha_scanner_ip.ui.screens.DnsScreen(
                                     vm = vm,
@@ -173,7 +206,20 @@ fun AshaApp(vm: ScanViewModel) {
                                 Route.SPEEDTEST -> com.ahoura.asha_scanner_ip.ui.screens.SpeedTestScreen(
                                     onBack = ::back,
                                 )
-                                Route.ABOUT -> AboutScreen(onBack = ::back)
+                                Route.ABOUT -> AboutScreen(
+                                    vm = vm,
+                                    onBack = ::back,
+                                    onRoutingRules = { push(Route.ROUTING) },
+                                )
+                                Route.DOMAIN_RESOLVER -> com.ahoura.asha_scanner_ip.ui.screens.DomainResolverScreen(
+                                    vm = vm,
+                                    onBack = ::back,
+                                    onScanIps = { push(Route.TEST) },
+                                )
+                                Route.ROUTING -> com.ahoura.asha_scanner_ip.ui.screens.RoutingRulesScreen(
+                                    vm = vm,
+                                    onBack = ::back,
+                                )
                             }
                         }
 

@@ -46,17 +46,40 @@ func DetectDefaultGateway() (*DefaultGatewayInfo, error) {
 	}, nil
 }
 
+// writeCIDRList puts the embedded list in a fresh private temp file. The path
+// used to be a fixed, world-writable /tmp name that root then read: another
+// local user could pre-create it and decide which routes skip the VPN.
+func writeCIDRList() (string, error) {
+	f, err := os.CreateTemp("", "asha-iran-cidr-*.txt")
+	if err != nil {
+		return "", err
+	}
+	name := f.Name()
+	if _, err := f.WriteString(embeddedIranCIDRs); err != nil {
+		f.Close()
+		os.Remove(name)
+		return "", err
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(name)
+		return "", err
+	}
+	return name, nil
+}
+
 // ApplyIranBypassRoutes adds explicit routes for Iranian CIDRs via the physical gateway.
 func ApplyIranBypassRoutes(gw *DefaultGatewayInfo) (int, error) {
 	if gw == nil {
 		return 0, fmt.Errorf("gateway info is nil")
 	}
 
-	tmpFile := "/tmp/asha-iran-cidr.txt"
-	_ = os.WriteFile(tmpFile, []byte(embeddedIranCIDRs), 0644)
-
-	err := executeHelper("iran-bypass-up", gw.Gateway, gw.Device, tmpFile)
+	tmpFile, err := writeCIDRList()
 	if err != nil {
+		return 0, err
+	}
+	defer os.Remove(tmpFile)
+
+	if err := executeHelper("iran-bypass-up", gw.Gateway, gw.Device, tmpFile); err != nil {
 		return 0, err
 	}
 
@@ -65,8 +88,11 @@ func ApplyIranBypassRoutes(gw *DefaultGatewayInfo) (int, error) {
 
 // RemoveIranBypassRoutes removes all injected Iranian CIDR bypass routes.
 func RemoveIranBypassRoutes() int {
-	tmpFile := "/tmp/asha-iran-cidr.txt"
+	tmpFile, err := writeCIDRList()
+	if err != nil {
+		return 0
+	}
+	defer os.Remove(tmpFile)
 	_ = executeHelper("iran-bypass-down", tmpFile)
-	_ = os.Remove(tmpFile)
 	return 0
 }

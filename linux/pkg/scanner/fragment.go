@@ -9,9 +9,9 @@ import (
 // FragmentingConn wraps a net.Conn to slice the initial TLS ClientHello flight.
 type FragmentingConn struct {
 	net.Conn
-	config        AntiDpiConfig
-	firstFlight   bool
-	bytesWritten  int
+	config       AntiDpiConfig
+	firstFlight  bool
+	bytesWritten int
 }
 
 // NewFragmentingConn returns a net.Conn with Anti-DPI write fragmentation enabled.

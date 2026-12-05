@@ -86,15 +86,50 @@ private fun frac(v: Float): Float = v - floor(v)
 // ── Animated app background ───────────────────────────────────────────────────
 
 /**
- * Full-screen living backdrop: a slowly scrolling neon grid, a drifting glow,
- * and a constellation of network nodes. Layered behind transparent content so it
- * breathes between the terminal cards.
+ * Full-screen ambient backdrop: clean deep obsidian or airy daylight canvas
+ * with a soft, subtle radial top aurora that gently breathes during active
+ * sessions. Zero noisy grid clutter behind cards for crisp legibility.
  */
 @Composable
 fun CyberBackground(animated: Boolean = true, content: @Composable () -> Unit) {
+    val time by rememberFrameClock(animated)
+    val isLight = com.ahoura.asha_scanner_ip.ui.theme.isLightTheme
     Box(Modifier.fillMaxSize().background(Background)) {
-        AnimatedGrid(Modifier.fillMaxSize(), animated)
-        ParticleNetwork(Modifier.fillMaxSize(), animated = animated)
+        Canvas(Modifier.fillMaxSize()) {
+            if (size.width <= 0f || size.height <= 0f) return@Canvas
+            val driftX = if (animated) 0.14f * sin(time / 3600f) else 0f
+            val driftY = if (animated) 0.05f * cos(time / 4400f) else 0f
+            val primaryCenter = Offset(size.width * (0.28f + driftX), size.height * (0.08f + driftY))
+            val primaryRadius = (size.maxDimension * 0.58f).coerceAtLeast(1f)
+            drawCircle(
+                brush = Brush.radialGradient(
+                    listOf(
+                        Accent.copy(alpha = if (isLight) 0.09f else 0.11f),
+                        Accent.copy(alpha = if (isLight) 0.02f else 0.03f),
+                        Color.Transparent,
+                    ),
+                    center = primaryCenter,
+                    radius = primaryRadius,
+                ),
+                radius = primaryRadius,
+                center = primaryCenter,
+            )
+
+            val secondaryCenter = Offset(size.width * (0.85f - driftX * 0.7f), size.height * 0.24f)
+            val secondaryRadius = (size.maxDimension * 0.45f).coerceAtLeast(1f)
+            drawCircle(
+                brush = Brush.radialGradient(
+                    listOf(
+                        BlueC.copy(alpha = if (isLight) 0.07f else 0.08f),
+                        Color.Transparent,
+                    ),
+                    center = secondaryCenter,
+                    radius = secondaryRadius,
+                ),
+                radius = secondaryRadius,
+                center = secondaryCenter,
+            )
+        }
         content()
     }
 }

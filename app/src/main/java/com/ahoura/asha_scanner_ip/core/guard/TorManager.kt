@@ -129,7 +129,29 @@ object TorManager {
      * take that long — a 45s window would have killed the field log's Meek rung
      * *earlier* than the old fixed budget did.
      */
-    private const val STALL_TIMEOUT_S = 60L
+    private const val DIRECT_STALL_TIMEOUT_S = 45L
+    private const val BRIDGE_STALL_TIMEOUT_S = 90L
+
+    /**
+     * Builds the `SSL_CERT_DIR` search path for Go-based pluggable transports
+     * (`libobfs4proxy.so` / lyrebird, compiled with Go 1.22 which does not
+     * automatically scan Android 14+'s APEX Conscrypt CA store).
+     */
+    internal fun resolveCertDirValue(
+        candidates: List<String> = listOf(
+            "/apex/com.android.conscrypt/cacerts",
+            "/system/etc/security/cacerts",
+        ),
+        exists: (String) -> Boolean = { path -> File(path).isDirectory },
+    ): String? = candidates.filter(exists).takeIf { it.isNotEmpty() }?.joinToString(":")
+
+    /**
+     * Enables IPv6 in torrc only when a configured bridge explicitly targets an
+     * IPv6 literal (`[addr]:port`). Keeping IPv6 disabled otherwise prevents
+     * Tor from stalling at 85–95% on IPv4-only or broken-IPv6 mobile carriers.
+     */
+    internal fun shouldUseIpv6(bridges: List<String>): Boolean =
+        bridges.any { it.contains("[") && it.contains("]") }
 
     /**
      * Absolute ceiling per rung, however well it is progressing.
@@ -556,26 +578,32 @@ object TorManager {
             appendLine("ClientBootstrapConsensusAuthorityDownloadInitialDelay 0")
             appendLine("NumEntryGuards 1")
             appendLine("LearnCircuitBuildTimeout 0")
-            // Meek pays an HTTP round trip per cell, so the default 60s is not
-            // enough for a three-hop handshake over it.
+            // Keep CircuitBuildTimeout shorter than the stall window so Tor
+            // abandons a hung 3rd hop at 95% and retries a fresh circuit instead
+            // of getting killed by the stall detector before retrying once.
             appendLine(
                 "CircuitBuildTimeout " + when {
-                    mode == TorMode.MEEK || mode == TorMode.SNOWFLAKE -> 120
+                    mode == TorMode.MEEK || mode == TorMode.SNOWFLAKE -> 75
                     // Manual is judged by what was actually pasted: a webtunnel or
                     // meek_lite line pays an HTTP round trip per cell exactly like
                     // our own Meek rung does, so it needs the same allowance.
                     mode == TorMode.MANUAL && transports.any {
                         it == "meek_lite" || it == "webtunnel" || it == "snowflake"
-                    } -> 120
-                    else -> 60
+                    } -> 75
+                    else -> 45
                 }
             )
             // Short keepalive so an idle HTTP-based transport does not have its
             // bridge connection closed between Tor's own keepalive cells.
             appendLine("KeepalivePeriod 30")
             appendLine("ClientUseIPv4 1")
-            appendLine("ClientUseIPv6 1")
-            appendLine("ClientPreferIPv6ORPort auto")
+            if (shouldUseIpv6(bridges)) {
+                appendLine("ClientUseIPv6 1")
+                appendLine("ClientPreferIPv6ORPort auto")
+            } else {
+                appendLine("ClientUseIPv6 0")
+                appendLine("ClientPreferIPv6ORPort 0")
+            }
 
             // Tor-over-WARP, direct rung only. On a bridge rung this line makes
             // tor reject its own transport line and exit, so the proxy is handed
@@ -688,6 +716,11 @@ object TorManager {
             put("TOR_PT_STATE_LOCATION", stateDir.absolutePath + "/")
             put("TOR_PT_EXIT_ON_STDIN_CLOSE", "1")
             put("HOME", dataDir.absolutePath)
+            // libobfs4proxy.so is built with Go 1.22, which only scans
+            // /system/etc/security/cacerts by default. On Android 14+, system
+            // CAs live under /apex/com.android.conscrypt/cacerts, so without
+            // SSL_CERT_DIR meek_lite and snowflake fail TLS verification.
+            resolveCertDirValue()?.let { put("SSL_CERT_DIR", it) }
             upstreamProxy?.let { proxy -> put("TOR_PT_PROXY", "socks5://$proxy") }
         }
 
@@ -732,10 +765,24 @@ object TorManager {
         }, "tor-pt-stdout").apply { isDaemon = true }.start()
 
         // lyrebird's stderr is where its own diagnostics go. Drained so a full
-        // pipe buffer cannot block the process, and dropped otherwise.
+        // pipe buffer cannot block the process; record a few error lines so
+        // TLS/DNS/proxy failures inside the PT are visible in the log.
         Thread({
+            var loggedErrors = 0
             try {
-                BufferedReader(InputStreamReader(process.errorStream)).forEachLine { }
+                BufferedReader(InputStreamReader(process.errorStream)).forEachLine { raw ->
+                    val line = raw.trim()
+                    if (loggedErrors < 6 && (
+                            line.contains("error", ignoreCase = true) ||
+                                line.contains("x509", ignoreCase = true) ||
+                                line.contains("failed", ignoreCase = true) ||
+                                line.contains("refused", ignoreCase = true)
+                            )
+                    ) {
+                        loggedErrors++
+                        ConnectionLog.record("$TAG PT stderr: ${line.take(160)}")
+                    }
+                }
             } catch (_: Exception) {
             }
         }, "tor-pt-stderr").apply { isDaemon = true }.start()
@@ -901,13 +948,14 @@ object TorManager {
         // now decided by whether the percentage is still moving.
         val startedMs = System.currentTimeMillis()
         val deadlineMs = startedMs + timeoutSeconds * 1_000
+        val stallTimeoutS = if (mode == TorMode.DIRECT) DIRECT_STALL_TIMEOUT_S else BRIDGE_STALL_TIMEOUT_S
         var stalled = false
         while (!bootstrapped.await(BOOTSTRAP_POLL_MS, TimeUnit.MILLISECONDS)) {
             if (stopping.get()) break
             if (!process.isAlive) break
             val now = System.currentTimeMillis()
             val isDirectEarlyStall = mode == TorMode.DIRECT && bootstrapPercent <= 5 && (now - startedMs > 12_000)
-            if (now - lastProgressMs.get() > STALL_TIMEOUT_S * 1_000 || isDirectEarlyStall) {
+            if (now - lastProgressMs.get() > stallTimeoutS * 1_000 || isDirectEarlyStall) {
                 stalled = true
                 break
             }
@@ -936,7 +984,7 @@ object TorManager {
             val elapsedS = (System.currentTimeMillis() - startedMs) / 1_000
             val why = when {
                 exitCode != null -> "tor exited at $bootstrapPercent% (exit $exitCode)"
-                stalled -> "stalled ${STALL_TIMEOUT_S}s at $bootstrapPercent%"
+                stalled -> "stalled ${stallTimeoutS}s at $bootstrapPercent%"
                 // Report the time actually spent, not the budget. A rung cut short
                 // by stopping.get() or by the outer leg dropping used to be labelled
                 // "hit the 150s ceiling" after 22 seconds, which sent the last
@@ -945,22 +993,21 @@ object TorManager {
                 else -> "gave up after ${elapsedS}s at $bootstrapPercent% (budget ${timeoutSeconds}s)"
             }
             ConnectionLog.record("$TAG ${mode.label} failed — $why")
-            // A tor that never printed a single bootstrap line told us nothing.
-            // Replay what it actually said so the next field log carries the
-            // linker/permission/config error instead of a bare "exited at 0%".
-            if (bootstrapPercent == 0) {
-                val tail = synchronized(rawTail) { rawTail.toList() }
-                if (tail.isEmpty()) {
+            // Replay diagnostics on ANY failure (including stalls at 45% or 95%)
+            // so the in-app log captures the concrete cause instead of just "%".
+            val tail = synchronized(rawTail) { rawTail.toList() }
+            if (tail.isEmpty()) {
+                if (bootstrapPercent == 0) {
                     ConnectionLog.record("$TAG tor printed nothing before dying")
-                } else {
-                    // With `Log info stdout` the tail is mostly routine startup
-                    // chatter. Anything tor itself flagged is what explains the
-                    // death, so those lines are replayed first and the plain tail
-                    // is only used when tor flagged nothing at all.
-                    val flagged = tail.filter { it.contains("[warn]") || it.contains("[err]") }
-                    val replay = if (flagged.isNotEmpty()) flagged.takeLast(6) else tail.takeLast(6)
-                    replay.forEach { ConnectionLog.record("$TAG tor: ${it.take(160)}") }
                 }
+            } else {
+                val flagged = tail.filter { it.contains("[warn]") || it.contains("[err]") }
+                val replay = when {
+                    flagged.isNotEmpty() -> flagged.takeLast(if (bootstrapPercent == 0) 6 else 4)
+                    bootstrapPercent == 0 -> tail.takeLast(6)
+                    else -> tail.takeLast(3)
+                }
+                replay.forEach { ConnectionLog.record("$TAG tor: ${it.take(160)}") }
             }
             stopTorProcess()
             stopPt()

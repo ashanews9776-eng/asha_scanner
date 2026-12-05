@@ -28,19 +28,24 @@ data class VpnProfile(
     val cleanIp: String? = null,
     val pingMs: Long? = null,
     val timestamp: Long = System.currentTimeMillis(),
+    val subscriptionId: String? = null,
+    val chainViaProfileId: String? = null,
 ) {
     /** The actual server address to dial: the assigned clean IP or original host. */
     val targetAddress: String get() = cleanIp?.ifBlank { null } ?: proxy.address
 
     /** Formatted address for display. */
     val displayAddress: String
-        get() = if (proxy.protocol == com.ahoura.asha_scanner_ip.core.model.Protocol.AETHER) {
-            val proto = proxy.encryption.ifBlank { "masque" }.uppercase()
-            if (proxy.address.isNotBlank()) "${proxy.address}:${proxy.port} ($proto)" else "Auto Gateway Scan ($proto)"
-        } else if (cleanIp != null && cleanIp != proxy.address) {
-            "$cleanIp (${proxy.address})"
-        } else {
-            "${proxy.address}:${proxy.port}"
+        get() = when {
+            proxy.protocol == com.ahoura.asha_scanner_ip.core.model.Protocol.AETHER -> {
+                val proto = proxy.encryption.ifBlank { "masque" }.uppercase()
+                if (proxy.address.isNotBlank()) "${proxy.address}:${proxy.port} ($proto)" else "Auto Gateway Scan ($proto)"
+            }
+            proxy.protocol == com.ahoura.asha_scanner_ip.core.model.Protocol.RAW_JSON -> {
+                if (proxy.address.isNotBlank()) "${proxy.address}:${proxy.port}" else "Custom Xray JSON"
+            }
+            cleanIp != null && cleanIp != proxy.address -> "$cleanIp (${proxy.address})"
+            else -> "${proxy.address}:${proxy.port}"
         }
 }
 

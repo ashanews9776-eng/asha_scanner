@@ -6,6 +6,24 @@ package com.ahoura.asha_scanner_ip.core.model
  * results — adapted to Android/Kotlin idioms.
  */
 
+/** UI / app language selection. Lives in core/model so data/settings never depend on ui. */
+enum class Lang(val code: String) { FA("fa"), EN("en") }
+
+/** UI theme options: Obsidian Dark (default), Daylight Light, Deep Slate, and AMOLED High-Contrast. */
+enum class AppTheme(val key: String) {
+    CYBER_NEON("cyber_neon"),
+    LIGHT_CLEAN("light_clean"),
+    OLED_HIGH_CONTRAST("oled_contrast"),
+    DEEP_SLATE("deep_slate"),
+}
+
+/** Text scaling factor for improved legibility (e.g. for users wearing glasses). */
+enum class FontScaleOption(val key: String, val multiplier: Float) {
+    NORMAL("normal", 1.0f),
+    LARGE("large", 1.15f),
+    EXTRA_LARGE("extra_large", 1.30f),
+}
+
 /** Phase-1 probe handshake depth. Escalating levels of verification. */
 enum class ProbeMode(val wire: String) {
     TCP("tcp"),   // raw TCP connect only
@@ -18,17 +36,54 @@ enum class ProbeMode(val wire: String) {
     }
 }
 
-/** Supported proxy protocols for the config the user pastes. */
+/** Supported proxy protocols for the config the user pastes or imports. */
 enum class Protocol(val scheme: String) {
     VLESS("vless"),
+    VMESS("vmess"),
     TROJAN("trojan"),
+    SHADOWSOCKS("ss"),
+    HYSTERIA2("hy2"),
+    WIREGUARD("wireguard"),
+    SOCKS("socks"),
+    HTTP("http"),
+    RAW_JSON("json"),
     STORMDNS("stormdns"),
     AETHER("aether");
+
+    /** Short uppercase badge shown in server rows and active-profile cards. */
+    val displayTag: String
+        get() = when (this) {
+            VLESS -> "VLESS"
+            VMESS -> "VMESS"
+            TROJAN -> "TROJAN"
+            SHADOWSOCKS -> "SS"
+            HYSTERIA2 -> "HY2"
+            WIREGUARD -> "WG"
+            SOCKS -> "SOCKS5"
+            HTTP -> "HTTP"
+            RAW_JSON -> "XRAY JSON"
+            STORMDNS -> "DNS TUNNEL"
+            AETHER -> "AETHER"
+        }
+
+    /** True when this protocol runs natively inside bundled libxray.so. */
+    val runsOnXray: Boolean
+        get() = this != STORMDNS && this != AETHER
+
+    /** True when this protocol can participate as a hop in an Xray multi-hop chain. */
+    val supportsChaining: Boolean
+        get() = runsOnXray && this != RAW_JSON
 
     companion object {
         fun fromScheme(s: String): Protocol? = when (s.lowercase()) {
             "vless" -> VLESS
+            "vmess" -> VMESS
             "trojan" -> TROJAN
+            "ss", "shadowsocks" -> SHADOWSOCKS
+            "hy2", "hysteria2", "hysteria" -> HYSTERIA2
+            "wg", "wireguard" -> WIREGUARD
+            "socks", "socks5", "socks5h" -> SOCKS
+            "http", "https" -> HTTP
             "stormdns", "masterdns", "cottendns" -> STORMDNS
             "aether", "warp" -> AETHER
             else -> null
@@ -47,32 +102,53 @@ enum class ScanTier {
 }
 
 /**
- * A parsed VLESS / Trojan link. Mirrors the fields extracted by the original
- * xraytest parser so a Phase-2 validator (pure-Kotlin or xray-core) has
- * everything it needs to dial the endpoint.
+ * A parsed proxy link or raw Xray JSON config. Covers VLESS, VMess, Trojan,
+ * Shadowsocks (SIP002/legacy/SIP003), Hysteria2, WireGuard, SOCKS5, HTTP,
+ * raw Xray JSON, StormDNS/CottenDNS, and Aether profiles.
  */
 data class ProxyConfig(
     val protocol: Protocol,
     val address: String,          // original host (domain or IP) from the link
     val port: Int,
-    val uuid: String = "",        // VLESS id
-    val password: String = "",    // Trojan password
-    val encryption: String = "none",
+    val uuid: String = "",        // VLESS / VMess id
+    val password: String = "",    // Trojan / SS / Hysteria2 / SOCKS / HTTP password
+    val username: String = "",    // SOCKS / HTTP username
+    val alterId: Int = 0,         // VMess alterId
+    val method: String = "",      // Shadowsocks cipher (e.g. aes-256-gcm, 2022-blake3-aes-128-gcm)
+    val encryption: String = "none", // VLESS encryption / VMess security / Aether proto
     val flow: String = "",
     val security: String = "none", // none | tls | reality
     val sni: String = "",
     val fingerprint: String = "",
     val alpn: List<String> = emptyList(),
     val allowInsecure: Boolean = false,
-    val network: String = "tcp",   // tcp | ws | grpc | xhttp | splithttp
+    val network: String = "tcp",   // tcp | ws | grpc | xhttp | splithttp | httpupgrade | http | h2 | kcp
+    val headerType: String = "",   // tcp header obfuscation (e.g. "http" for SIP003 obfs-local)
     val path: String = "/",
-    val hostHeader: String = "",   // ws/xhttp Host header
+    val hostHeader: String = "",   // ws/xhttp/http Host header
     val serviceName: String = "",  // grpc
     val mode: String = "",         // grpc/xhttp mode
     val publicKey: String = "",    // reality pbk
     val shortId: String = "",      // reality sid
+    val spiderX: String = "",      // reality spx
     val cipherSuites: String = "", // custom TLS cipher suites (cs)
     val dialMode: String = "",     // outbound sockopt dialMode
+    // Hysteria2 specific
+    val obfsPassword: String = "",
+    val portHopping: String = "",
+    val hopInterval: String = "",
+    val bandwidthUp: String = "",
+    val bandwidthDown: String = "",
+    // WireGuard specific
+    val wgPrivateKey: String = "",
+    val wgPublicKey: String = "",
+    val wgPresharedKey: String = "",
+    val wgAddresses: List<String> = emptyList(),
+    val wgReserved: String = "",
+    val wgMtu: Int = 1420,
+    val wgKeepalive: Int = 0,
+    // Raw Xray JSON passthrough
+    val rawJson: String = "",
     val remark: String = "",
     val raw: String = "",
 ) {

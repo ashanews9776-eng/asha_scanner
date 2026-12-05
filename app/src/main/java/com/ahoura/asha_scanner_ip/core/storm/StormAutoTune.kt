@@ -54,6 +54,11 @@ object StormAutoTunePresets {
     fun byId(id: String): DnsTunePreset? = all.firstOrNull { it.id == id }
 }
 
+internal fun escapeToml(s: String): String {
+    require(!s.contains('\n') && !s.contains('\r')) { "TOML string cannot contain newline characters" }
+    return s.replace("\\", "\\\\").replace("\"", "\\\"")
+}
+
 /**
  * Renders the client TOML. Pure so the unit suite can lock the exact profile
  * values that reach the native binary.
@@ -66,9 +71,11 @@ internal fun renderStormToml(
     engine: String,
     tune: DnsTunePreset?,
 ): String = buildString {
-    appendLine("DOMAINS = [\"${domain.trim().trimEnd('.')}\"]")
+    val safeDomain = escapeToml(domain.trim().trimEnd('.'))
+    val safeKey = escapeToml(encryptionKey.trim())
+    appendLine("DOMAINS = [\"$safeDomain\"]")
     appendLine("DATA_ENCRYPTION_METHOD = $encryptionMethod")
-    appendLine("ENCRYPTION_KEY = \"${encryptionKey.trim()}\"")
+    appendLine("ENCRYPTION_KEY = \"$safeKey\"")
     appendLine("PROTOCOL_TYPE = \"udp\"")
     appendLine("LISTEN_IP = \"127.0.0.1\"")
     appendLine("LISTEN_PORT = $socksPort")
@@ -151,20 +158,29 @@ object StormAutoTune {
     internal fun validatePublicHost(host: String) {
         val cleaned = host.trim().removePrefix("https://").removePrefix("http://").substringBefore('/')
         require(cleaned.isNotBlank()) { "empty benchmark host" }
-        val addresses: List<InetAddress> = runCatching {
-            listOf(InetAddress.getByName(cleaned))
-        }.getOrElse {
-            InetAddress.getAllByName(cleaned).toList()
+        val isLiteral = IPV4_LITERAL.matches(cleaned) || cleaned.contains(':')
+        if (!isLiteral) {
+            // A NAME is never resolved here. The benchmark hands it to the
+            // tunnel (remote resolution), and resolving it on the carrier link
+            // is exactly what fails on a poisoned network: Iranian ISP DNS
+            // answers 10.10.34.34, which tripped the site-local check below and
+            // made every preset report "no benchmark data".
+            val lower = cleaned.lowercase()
+            require(lower != "localhost" && !lower.endsWith(".localhost") && !lower.endsWith(".local")) {
+                "benchmark host must be public: $cleaned"
+            }
+            return
         }
-        require(addresses.isNotEmpty()) { "unresolvable benchmark host" }
-        for (a in addresses) {
-            val bad = a.isLoopbackAddress || a.isAnyLocalAddress || a.isLinkLocalAddress ||
-                a.isSiteLocalAddress || a.isMulticastAddress ||
-                runCatching { a.address.size == 4 && (a.address[0].toInt() and 0xFF) == 100 }
-                    .getOrDefault(false)   // 100.64/10 CGNAT
-            require(!bad) { "benchmark host must be public: $cleaned" }
-        }
+        // Literal: getByName parses it without any DNS lookup.
+        val a = InetAddress.getByName(cleaned)
+        val b = a.address
+        val isCgnat = b.size == 4 && (b[0].toInt() and 0xFF) == 100 && ((b[1].toInt() and 0xFF) and 0xC0) == 64
+        val bad = a.isLoopbackAddress || a.isAnyLocalAddress || a.isLinkLocalAddress ||
+            a.isSiteLocalAddress || a.isMulticastAddress || isCgnat
+        require(!bad) { "benchmark host must be public: $cleaned" }
     }
+
+    private val IPV4_LITERAL = Regex("""^\d{1,3}(\.\d{1,3}){3}$""")
 
     /**
      * Downloads [BENCH_BYTES] through the local SOCKS listener and returns the
@@ -180,12 +196,14 @@ object StormAutoTune {
                 // 127.0.0.1:port, handing the tunnel the benchmark hostname for
                 // remote resolution — exactly what the tunnel will carry live.
                 val plain = Socket(Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", port)))
+                socket = plain
                 plain.tcpNoDelay = true
-                plain.connect(InetSocketAddress(BENCH_HOST, BENCH_PORT), 8_000)
+                plain.connect(InetSocketAddress.createUnresolved(BENCH_HOST, BENCH_PORT), 8_000)
                 ssl = Tls.handshake(
                     plain, BENCH_HOST, BENCH_PORT, BENCH_HOST,
                     alpn = listOf("http/1.1"), insecure = false, handshakeTimeoutMs = 8_000,
                 )
+                socket = ssl
                 ssl.soTimeout = 4_000
 
                 val req = buildString {
@@ -238,7 +256,11 @@ object StormAutoTune {
                 // Rate counts wall time including TLS; benchmarks the user
                 // actually experiences, not the best-case transfer window.
                 if (bodyBytes < 8 * 1024) return@withContext null
-                (bodyBytes / 1024) / (elapsedNs / 1_000_000_000.0).toLong().coerceAtLeast(1)
+                // Real seconds, not whole seconds: `.toLong()` used to bind to
+                // the divisor, so 2.9 s counted as 2 s and anything under 1 s
+                // as 1 s — enough error to rank the presets wrongly.
+                val seconds = (elapsedNs / 1_000_000_000.0).coerceAtLeast(0.001)
+                ((bodyBytes / 1024.0) / seconds).toLong()
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
                 null

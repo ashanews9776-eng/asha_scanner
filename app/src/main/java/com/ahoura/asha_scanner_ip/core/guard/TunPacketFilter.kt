@@ -59,22 +59,32 @@ internal object TunPacketFilter {
     fun attach(tun: ParcelFileDescriptor, mtu: Int): ParcelFileDescriptor {
         synchronized(lock) {
             stopLocked()
+            if (!isSinkholeEnabled && !isWebRtcBlockerEnabled && !isQuicBlockerEnabled && !isIpv6BlockerEnabled) {
+                ConnectionLog.record("TunPacketFilter bypassed: all filters disabled")
+                return tun
+            }
             val pair = createPacketPair()
             val enginePfd = pair.first
             val filterPfd = pair.second
-            runCatching { setBlocking(tun.fileDescriptor, blocking = true) }
-            runCatching { setBlocking(filterPfd.fileDescriptor, blocking = true) }
+            val tunDup = ParcelFileDescriptor.dup(tun.fileDescriptor)
+            runCatching { setBlocking(tunDup.fileDescriptor, blocking = false) }
+            runCatching { setBlocking(filterPfd.fileDescriptor, blocking = false) }
+            // libtun2socks.so (BTap_InitWithFD / BTap_Send) does NOT set O_NONBLOCK
+            // on the fd it receives and calls plain read()/write() on the reactor
+            // thread. Keeping enginePfd non-blocking prevents write() from stalling
+            // BReactor_Exec so g_terminate is always checked on the 250ms timer.
+            runCatching { setBlocking(enginePfd.fileDescriptor, blocking = false) }
             bumpSocketBuffers(filterPfd.fileDescriptor)
             bumpSocketBuffers(enginePfd.fileDescriptor)
-            realTun = tun
+            realTun = tunDup
             filterPeer = filterPfd
             running = true
             val bufferSize = (mtu + 64).coerceIn(2048, 65535)
             upThread = startLoop("asha-tun-up") {
-                forwardDeviceToEngine(tun.fileDescriptor, filterPfd.fileDescriptor, bufferSize)
+                forwardDeviceToEngine(tunDup.fileDescriptor, filterPfd.fileDescriptor, bufferSize)
             }
             downThread = startLoop("asha-tun-down") {
-                splice(filterPfd.fileDescriptor, tun.fileDescriptor, bufferSize)
+                splice(filterPfd.fileDescriptor, tunDup.fileDescriptor, bufferSize)
             }
             ConnectionLog.record(
                 "TunPacketFilter attached: quic=$isQuicBlockerEnabled webrtc=$isWebRtcBlockerEnabled " +
@@ -183,7 +193,7 @@ internal object TunPacketFilter {
                         waitReadable(fd)
                         continue
                     }
-                    OsConstants.EPIPE, OsConstants.EBADF, OsConstants.ECONNRESET -> return null
+                    OsConstants.EPIPE, OsConstants.EBADF, OsConstants.ECONNRESET, OsConstants.ECONNREFUSED -> return null
                     else -> {
                         if (running) throw error
                         return null
@@ -195,12 +205,11 @@ internal object TunPacketFilter {
     }
 
     private fun writePacket(fd: FileDescriptor, buffer: ByteArray, length: Int) {
-        var offset = 0
-        while (running && offset < length) {
+        if (!running || length <= 0) return
+        while (running) {
             try {
-                val n = Os.write(fd, buffer, offset, length - offset)
-                if (n <= 0) return
-                offset += n
+                Os.write(fd, buffer, 0, length)
+                return
             } catch (error: ErrnoException) {
                 when (error.errno) {
                     OsConstants.EINTR -> continue
@@ -208,7 +217,8 @@ internal object TunPacketFilter {
                         waitWritable(fd)
                         continue
                     }
-                    OsConstants.EPIPE, OsConstants.EBADF, OsConstants.ECONNRESET -> return
+                    OsConstants.EPIPE, OsConstants.EBADF, OsConstants.ECONNRESET, OsConstants.ECONNREFUSED -> return
+                    OsConstants.ENOBUFS -> return // Drop packet under congestion rather than killing the splice thread
                     else -> {
                         if (running) throw error
                         return
@@ -241,11 +251,11 @@ internal object TunPacketFilter {
     private fun createPacketPair(): Pair<ParcelFileDescriptor, ParcelFileDescriptor> {
         val left = FileDescriptor()
         val right = FileDescriptor()
-        try {
-            Os.socketpair(OsConstants.AF_UNIX, OsConstants.SOCK_SEQPACKET, 0, left, right)
-        } catch (_: ErrnoException) {
-            Os.socketpair(OsConstants.AF_UNIX, OsConstants.SOCK_DGRAM, 0, left, right)
-        }
+        // Use AF_UNIX SOCK_DGRAM (not SOCK_SEQPACKET): both preserve IP packet
+        // boundaries, but closing the filter peer of a SOCK_SEQPACKET makes
+        // read() on enginePfd return 0 (EOF) forever. badvpn BTap only checks
+        // read() < 0, so EOF causes a 100% CPU loop that starves shutdown.
+        Os.socketpair(OsConstants.AF_UNIX, OsConstants.SOCK_DGRAM, 0, left, right)
         val engine = ParcelFileDescriptor.dup(left)
         val filter = ParcelFileDescriptor.dup(right)
         runCatching { Os.close(left) }

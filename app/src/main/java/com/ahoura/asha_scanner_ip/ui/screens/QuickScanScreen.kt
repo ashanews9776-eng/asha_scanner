@@ -23,7 +23,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -54,10 +54,12 @@ import com.ahoura.asha_scanner_ip.ui.theme.Accent
 import com.ahoura.asha_scanner_ip.ui.theme.AccentBorder
 import com.ahoura.asha_scanner_ip.ui.theme.AccentMuted
 import com.ahoura.asha_scanner_ip.ui.theme.BorderC
+import com.ahoura.asha_scanner_ip.ui.theme.OnAccent
 import com.ahoura.asha_scanner_ip.ui.theme.RedC
 import com.ahoura.asha_scanner_ip.ui.theme.ShareTechMono
 import com.ahoura.asha_scanner_ip.ui.theme.SurfaceC
 import com.ahoura.asha_scanner_ip.ui.theme.TextMutedC
+import com.ahoura.asha_scanner_ip.ui.theme.TextPrimaryC
 import com.ahoura.asha_scanner_ip.ui.theme.TextSecondaryC
 import com.ahoura.asha_scanner_ip.ui.theme.Vazirmatn
 import com.ahoura.asha_scanner_ip.ui.theme.displayFamily
@@ -65,7 +67,7 @@ import com.ahoura.asha_scanner_ip.ui.theme.monoFamily
 
 @Composable
 fun QuickScanScreen(vm: ScanViewModel, onBack: () -> Unit, onStart: () -> Unit) {
-    val state by vm.state.collectAsState()
+    val state by vm.state.collectAsStateWithLifecycle()
     val cfg = state.scanConfig
     val s = LocalStrings.current
 
@@ -98,7 +100,7 @@ fun CyberSectionHeader(title: String, modifier: Modifier = Modifier) {
         Spacer(Modifier.width(8.dp))
         Text(
             text = title.uppercase(),
-            color = Color.White,
+            color = TextPrimaryC,
             fontFamily = displayFamily(lang),
             fontSize = 11.sp,
             fontWeight = FontWeight.Bold,
@@ -110,7 +112,7 @@ fun CyberSectionHeader(title: String, modifier: Modifier = Modifier) {
 /** Shared settings block used by Quick + Custom screens. */
 @Composable
 fun ScanSettings(vm: ScanViewModel, cfg: ScanConfig, showAdvancedDefault: Boolean) {
-    val state by vm.state.collectAsState()
+    val state by vm.state.collectAsStateWithLifecycle()
     val s = LocalStrings.current
     val lang = LocalLang.current
 
@@ -231,7 +233,7 @@ fun ScanSettings(vm: ScanViewModel, cfg: ScanConfig, showAdvancedDefault: Boolea
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text(s.skipReachability, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Text(s.skipReachability, color = TextPrimaryC, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 Text(s.skipReachabilityDesc, color = TextSecondaryC, fontSize = 10.sp, lineHeight = 13.sp)
             }
             ToggleSwitch(cfg.phase2Only) { v -> vm.setPhase2Only(v) }
@@ -254,7 +256,7 @@ fun ScanSettings(vm: ScanViewModel, cfg: ScanConfig, showAdvancedDefault: Boolea
         Column {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text(s.antiDpiTitle, color = if (cfg.antiDpi.enabled) Accent else Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text(s.antiDpiTitle, color = if (cfg.antiDpi.enabled) Accent else TextPrimaryC, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     Text(s.antiDpiSubtitle, color = TextSecondaryC, fontSize = 10.sp, lineHeight = 13.sp)
                 }
                 ToggleSwitch(cfg.antiDpi.enabled) { v -> vm.setAntiDpiEnabled(v) }
@@ -358,7 +360,7 @@ fun ScanSettings(vm: ScanViewModel, cfg: ScanConfig, showAdvancedDefault: Boolea
                 ) {
                     Text(
                         text = s.scanProfileFast,
-                        color = if (!cfg.gentle) Color.Black else TextSecondaryC,
+                        color = if (!cfg.gentle) OnAccent else TextSecondaryC,
                         fontFamily = monoFamily(lang),
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
@@ -378,7 +380,7 @@ fun ScanSettings(vm: ScanViewModel, cfg: ScanConfig, showAdvancedDefault: Boolea
                 ) {
                     Text(
                         text = s.scanProfileGentle,
-                        color = if (cfg.gentle) Color.Black else TextSecondaryC,
+                        color = if (cfg.gentle) OnAccent else TextSecondaryC,
                         fontFamily = monoFamily(lang),
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,

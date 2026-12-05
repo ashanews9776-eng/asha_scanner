@@ -115,14 +115,33 @@ object IdentityProvisioner {
      */
     @Volatile
     private var apiBlockedSince = 0L
+    @Volatile
+    private var apiBlockedNetworkHandle: Long? = null
     private const val BLOCKED_CACHE_MS = 5 * 60_000L
+
+    private fun currentNetworkHandle(context: Context?): Long? = runCatching {
+        val cm = context?.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+        cm?.activeNetwork?.networkHandle
+    }.getOrNull()
 
     fun clearApiBlockedCache() {
         apiBlockedSince = 0L
+        apiBlockedNetworkHandle = null
     }
 
-    fun apiAlreadyMeasuredBlocked(): Boolean =
-        apiBlockedSince != 0L && System.currentTimeMillis() - apiBlockedSince < BLOCKED_CACHE_MS
+    /** Invalidates the cached API-blocked state if the active OS network changed. */
+    fun clearApiBlockedCacheIfNetworkChanged(context: Context) {
+        val prev = apiBlockedNetworkHandle
+        val now = currentNetworkHandle(context)
+        if (prev != null && now != null && prev != now) {
+            clearApiBlockedCache()
+        }
+    }
+
+    fun apiAlreadyMeasuredBlocked(context: Context? = null): Boolean {
+        if (context != null) clearApiBlockedCacheIfNetworkChanged(context)
+        return apiBlockedSince != 0L && System.currentTimeMillis() - apiBlockedSince < BLOCKED_CACHE_MS
+    }
 
     /** Whether the SHARD listener was live before this attempt raised it. */
     @Volatile
@@ -134,31 +153,40 @@ object IdentityProvisioner {
      *
      * A POST, not a GET: on an Iranian carrier a plain GET answers while the
      * real registration is dropped once its payload appears — the probe has to
-     * exercise the same request shape to mean anything. Any HTTP status (even
-     * 4xx/5xx) proves the route is open; only failing to get a status at all
-     * counts as filtered.
+     * exercise the same request shape to mean anything. Checks both the legacy
+     * and v2.4.0 Cloudflare registration domains before declaring the API blocked.
      */
     fun accountApiReachable(context: Context): Boolean {
-        if (apiAlreadyMeasuredBlocked()) {
+        if (apiAlreadyMeasuredBlocked(context)) {
             Log.i(TAG, "account API already measured blocked on this network — skipping the probe")
             return false
         }
-        return try {
-            val connection = URL(API_REGISTER_URL).openConnection() as HttpURLConnection
-            connection.connectTimeout = 3000
-            connection.readTimeout = 3000
-            connection.requestMethod = "POST"
-            connection.setRequestProperty("Content-Type", "application/json")
-            connection.setRequestProperty("User-Agent", USER_AGENT)
-            connection.setRequestProperty("CF-Client-Version", CLIENT_VERSION)
-            connection.doOutput = true
-            connection.outputStream.use { it.write(PROBE_BODY.toByteArray()) }
-            connection.responseCode in 200..599
-        } catch (e: Exception) {
-            Log.i(TAG, "account API not reachable directly: ${e.message}")
-            apiBlockedSince = System.currentTimeMillis()
-            false
+        val urls = listOf(API_REGISTER_URL, API_DEVICES_REGISTER_URL)
+        for (targetUrl in urls) {
+            var connection: HttpURLConnection? = null
+            try {
+                connection = URL(targetUrl).openConnection() as HttpURLConnection
+                connection.connectTimeout = 4000
+                connection.readTimeout = 4000
+                connection.requestMethod = "POST"
+                connection.setRequestProperty("Content-Type", "application/json")
+                connection.setRequestProperty("User-Agent", USER_AGENT)
+                connection.setRequestProperty("CF-Client-Version", CLIENT_VERSION)
+                connection.doOutput = true
+                connection.outputStream.use { it.write(PROBE_BODY.toByteArray()) }
+                if (connection.responseCode in 200..599) {
+                    clearApiBlockedCache()
+                    return true
+                }
+            } catch (e: Exception) {
+                Log.i(TAG, "account API probe failed for $targetUrl: ${e.message}")
+            } finally {
+                runCatching { connection?.disconnect() }
+            }
         }
+        apiBlockedNetworkHandle = currentNetworkHandle(context)
+        apiBlockedSince = System.currentTimeMillis()
+        return false
     }
 
     /**
@@ -290,11 +318,13 @@ object IdentityProvisioner {
             put("key_type", "curve25519")
             put("tunnel_type", "wireguard")
         }
+        var connection: HttpURLConnection? = null
         return try {
-            val connection = URL(API_REGISTER_URL).openConnection(socks) as HttpURLConnection
+            connection = URL(API_REGISTER_URL).openConnection(socks) as HttpURLConnection
             connection.connectTimeout = 20_000
             connection.readTimeout = 20_000
             connection.requestMethod = "POST"
+            connection.doOutput = true
             connection.setRequestProperty("Content-Type", "application/json")
             connection.setRequestProperty("User-Agent", USER_AGENT)
             connection.setRequestProperty("CF-Client-Version", CLIENT_VERSION)
@@ -309,6 +339,8 @@ object IdentityProvisioner {
         } catch (e: Exception) {
             Log.w(TAG, "registration through SHARD failed: ${e.message}")
             null
+        } finally {
+            runCatching { connection?.disconnect() }
         }
     }
 
@@ -371,6 +403,7 @@ object IdentityProvisioner {
             .format(java.util.Date())
 
     private const val API_REGISTER_URL = "https://api.cloudflareclient.com/v0a4471/reg"
+    private const val API_DEVICES_REGISTER_URL = "https://api.devices.cloudflare.com/v0a4471/reg"
     private const val USER_AGENT = "okhttp/3.12.1"
     private const val CLIENT_VERSION = "a-6.41-2158"
 

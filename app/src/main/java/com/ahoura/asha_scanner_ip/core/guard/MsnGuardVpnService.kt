@@ -328,6 +328,57 @@ open class GuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunne
     private val userInitiatedStop = AtomicBoolean(false)
 
     /**
+     * True once the current session has actually reached CONNECTED.
+     *
+     * Separates a genuine mid-session drop (which auto-reconnect should recover)
+     * from an initial connect that exhausted its entire ladder without ever
+     * connecting (which should surface the failure instead of looping
+     * "Connection dropped; reconnecting…" forever).
+     */
+    private val sessionEstablished = AtomicBoolean(false)
+
+    /**
+     * Allows subclasses ([com.ahoura.asha_scanner_ip.core.vpn.AshaVpnService]) to
+     * tear down any active Guard tunnel quietly before starting a custom/Aether
+     * session, without emitting a spurious DISCONNECTED or leaving stop flags set.
+     */
+    protected fun stopGuardTunnelQuietly() {
+        paused.set(false)
+        userInitiatedStop.set(false)
+        reconnectRequested.set(false)
+        killSwitchSealed.set(false)
+        cancelAutoReconnect()
+        if (connected.get() || tun != null || NativeCore.isRunning() || isWomActive ||
+            TorManager.isRunning || TorSocksFront.isRunning || ShardManager.isRunning ||
+            ShardSocksFront.isRunning || psiphonTunnel != null || Tun2SocksManager.isRunning
+        ) {
+            stopTunnel(notify = false, teardownService = false)
+        }
+        stopRequested.set(false)
+        sessionEstablished.set(false)
+        connectProgress = -1
+        userInitiatedStop.set(false)
+    }
+
+    /** Clears stop latches when a subclass starts its own foreground session. */
+    protected fun resetStopFlagsForSubclassSession() {
+        stopRequested.set(false)
+        sessionEstablished.set(false)
+        userInitiatedStop.set(false)
+        connectProgress = -1
+    }
+
+    private fun applyGuardPacketFilterFlags() {
+        val prefs = getSharedPreferences("settings", MODE_PRIVATE)
+        TunPacketFilter.applyFlags(
+            sinkhole = prefs.getBoolean("guard_dns_sinkhole", true),
+            webRtc = prefs.getBoolean("guard_webrtc_block", true),
+            quic = prefs.getBoolean("guard_quic_block", true),
+            ipv6 = prefs.getBoolean("guard_ipv6_block", true),
+        )
+    }
+
+    /**
      * A quick reconnect (the notification's Reconnect action) is in flight.
      *
      * Separate from [userInitiatedStop] and [stopRequested] because it answers a
@@ -1119,8 +1170,12 @@ open class GuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunne
             return
         }
 
-        if (!Tun2SocksManager.start(tunFd, port)) {
-            failAndStop("Could not start whole-device routing")
+        applyGuardPacketFilterFlags()
+        val filtered = TunPacketFilter.attach(tunFd, MtuConfig.get(this, MtuConfig.Method.PSIPHON))
+        val bridged = Tun2SocksManager.start(filtered, port)
+        if (filtered !== tunFd) runCatching { filtered.close() }
+        if (!bridged) {
+            failAndStop(Tun2SocksManager.lastError.ifBlank { "Could not start whole-device routing" })
             return
         }
         psiphonVpnActivated = true
@@ -1899,10 +1954,18 @@ open class GuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunne
             ConnectionLog.record("Paused; the chain's outer-leg failure is ignored")
             return
         }
+        val wasEstablished = sessionEstablished.get()
+        // In auto-reconnect (not sealed, not quick-reconnect): keep the service
+        // alive and schedule another attempt ONLY if a real session was previously
+        // established (or we are already inside a recovery loop). A brand-new
+        // connect that exhausted its whole ladder without ever connecting must
+        // stop and report the actual error rather than looping "reconnecting…"
+        // forever.
+        val shouldRetry = willAutoReconnect() && (wasEstablished || keepSeal || reconnectAttempts > 0)
         // Keeping the service alive is a precondition of the seal and of auto-reconnect:
         // stopSelf() releases the blocking TUN's fd and tears down the service, which
         // destroys schedulers and kills any scheduled retry or reconnect.
-        val keepService = sealing || willAutoReconnect() || reconnectRequested.get()
+        val keepService = sealing || shouldRetry || reconnectRequested.get()
         stopTunnel(notify = false, teardownService = !keepService)
         // A quick reconnect owns the service: Psiphon, Tor, SHARD and the chain all
         // report a mid-teardown failure through here, and killing the service would
@@ -1961,9 +2024,8 @@ open class GuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunne
             return
         }
         // In auto-reconnect (not sealed, not quick-reconnect): keep the service
-        // alive and schedule another attempt. This is the fix for the bug where
-        // the first failed retry after a drop killed the service entirely.
-        if (willAutoReconnect()) {
+        // alive and schedule another attempt only for a dropped session.
+        if (shouldRetry) {
             ConnectionLog.record("Auto-reconnect attempt failed; scheduling next retry")
             scheduleAutoReconnect(detail)
             return
@@ -2126,6 +2188,9 @@ open class GuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunne
         // The service is going away: no later notification repost may survive
         // it, whatever late async event fires.
         foregroundPosted = false
+        runCatching {
+            getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
+        }
         cancelAutoReconnect()
         stopTorProgressPolling()
         stopTrafficPolling()
@@ -2174,7 +2239,7 @@ open class GuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunne
         super.onRevoke()
     }
 
-    fun protectSocket(fd: Int): Boolean = runCatching { protect(fd) }.getOrDefault(true)
+    fun protectSocket(fd: Int): Boolean = runCatching { protect(fd) }.getOrDefault(false)
 
     override fun onEvent(json: String) {
         ConnectionStepsStore.onNativeEvent(json)
@@ -2204,16 +2269,22 @@ open class GuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunne
                     // one per rung it tries, and each would reset the UI to
                     // "Starting" mid-attempt, hiding which transport is being
                     // attempted. raiseOuterLeg() narrates the ladder itself.
-                    if (chainMode && (status == STATUS_CONNECTED || status == STATUS_STARTING)) {
+                    if (chainMode && (status == STATUS_CONNECTED || status == STATUS_STARTING ||
+                            status == STATUS_CONNECTING || status == STATUS_SCANNING)
+                    ) {
                         // Only meaningful once a rung has been accepted. While the
                         // ladder is still walking, several rungs can each announce
-                        // themselves ready before being rejected.
+                        // themselves ready before being rejected. And while the
+                        // inner leg (Tor/Psiphon) is bootstrapping or running,
+                        // outer-leg reconnect chatter ("MASQUE tunnel ended;
+                        // reconnecting...") must NOT overwrite the inner leg's
+                        // status and percentage on screen.
                         if (chainOuterCommitted && status == STATUS_CONNECTED) {
-                            // Name the inner leg: this same branch now serves Tor
-                            // over WARP, where "waiting for Psiphon" would be wrong.
                             val inner = if (currentProtocol.contains("TOR")) "Tor" else "Psiphon"
                             ConnectionLog.record("Chain: outer leg is up; waiting for $inner")
                             sendStatus(STATUS_CONNECTING, "Connecting $inner through WARP…")
+                        } else if (!detail.isNullOrBlank()) {
+                            ConnectionLog.record("Chain outer status ($status): $detail")
                         }
                         return
                     }
@@ -2483,26 +2554,12 @@ open class GuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunne
                     TorManager.useUpstreamProxy(null)
                 }
 
-                val address = Tun2SocksManager.selectPrivateAddress()
-                ConnectionLog.record("Tor: creating TUN")
-                tun = Builder()
-                    .setSession("Asha Guard")
-                    .setMtu(Tun2SocksManager.VPN_INTERFACE_MTU)
-                    .addAddress(address.ipAddress, address.prefixLength)
-                    .addRoute("0.0.0.0", 0)
-                    .addRoute(address.subnet, address.prefixLength)
-                    .addDnsServer(address.router)
-                    .applyLanAccess(tun = address)
-                    .applySplitTunneling()
-                    .establish() ?: error("Android could not establish the VPN interface")
-                vpnModeActive.set(true)
-
                 sendStatus(
                     STATUS_CONNECTING,
                     if (outer != null) "Starting Tor through $outer…" else "Starting Tor…",
                     5,
                 )
-                ConnectionLog.record("Tor: TUN ready — bootstrapping")
+                ConnectionLog.record("Tor: bootstrapping before TUN establish (keeps carrier DNS live for PT)")
                 // Tor is the one transport that reports genuine progress, so the
                 // percentage under "Connecting" is its own bootstrap figure.
                 startTorProgressPolling()
@@ -2538,6 +2595,31 @@ open class GuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunne
                     )
                 }
                 stopTorProgressPolling()
+                if (stopRequested.get()) {
+                    TorManager.stop()
+                    if (chained) stopOuterLeg()
+                    return@execute
+                }
+
+                // Establish TUN AFTER Tor + TorSocksFront are up: unlike Psiphon,
+                // libtor.so and libobfs4proxy.so have no Android NetworkMonitor
+                // restart loop, while creating a TUN with only `address.router`
+                // BEFORE Tor bootstrapped blackholed Android netd DNS lookups for
+                // Meek (www.phpmyadmin.net) and Snowflake (www.cdn77.com / STUN).
+                val address = Tun2SocksManager.selectPrivateAddress()
+                ConnectionLog.record("Tor: bootstrapped — creating TUN")
+                val establishedTun = Builder()
+                    .setSession("Asha Guard")
+                    .setMtu(Tun2SocksManager.VPN_INTERFACE_MTU)
+                    .addAddress(address.ipAddress, address.prefixLength)
+                    .addRoute("0.0.0.0", 0)
+                    .addRoute(address.subnet, address.prefixLength)
+                    .addDnsServer(address.router)
+                    .applyLanAccess(tun = address)
+                    .applySplitTunneling()
+                    .establish() ?: error("Android could not establish the VPN interface")
+                tun = establishedTun
+                vpnModeActive.set(true)
 
                 val mode = TorManager.activeMode?.label ?: "Tor"
                 activeSocksPort = TorManager.FRONT_SOCKS_PORT
@@ -2548,8 +2630,12 @@ open class GuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunne
                 // e.g. speed tests) DNS replies came back on rebinded conids and
                 // were rejected as "wrong remote address" — name resolution died
                 // mid-session while the tunnel itself was still healthy.
-                if (!Tun2SocksManager.start(tun!!, TorManager.FRONT_SOCKS_PORT, dnsOnlyUdpgw = true)) {
-                    error("Could not start device routing")
+                applyGuardPacketFilterFlags()
+                val filtered = TunPacketFilter.attach(establishedTun, Tun2SocksManager.VPN_INTERFACE_MTU)
+                val bridged = Tun2SocksManager.start(filtered, TorManager.FRONT_SOCKS_PORT, dnsOnlyUdpgw = true)
+                if (filtered !== establishedTun) runCatching { filtered.close() }
+                if (!bridged) {
+                    error(Tun2SocksManager.lastError.ifBlank { "Could not start device routing" })
                 }
 
                 currentVpnIp = ""
@@ -2665,8 +2751,13 @@ open class GuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunne
                     error("Could not start the UDP front-end")
                 }
                 activeSocksPort = ShardSocksFront.LISTEN_PORT
-                if (!Tun2SocksManager.start(tun!!, ShardSocksFront.LISTEN_PORT, mtu = Tun2SocksManager.SHARD_TUNNEL_MTU)) {
-                    error("Could not start device routing")
+                val shardTun = tun!!
+                applyGuardPacketFilterFlags()
+                val filtered = TunPacketFilter.attach(shardTun, Tun2SocksManager.SHARD_TUNNEL_MTU)
+                val bridged = Tun2SocksManager.start(filtered, ShardSocksFront.LISTEN_PORT, mtu = Tun2SocksManager.SHARD_TUNNEL_MTU)
+                if (filtered !== shardTun) runCatching { filtered.close() }
+                if (!bridged) {
+                    error(Tun2SocksManager.lastError.ifBlank { "Could not start device routing" })
                 }
 
                 currentVpnIp = ""
@@ -3219,6 +3310,7 @@ open class GuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunne
         // The UI is told CONNECTING, not FAILED: from the user's point of view the
         // app is working on it, and painting the dial red for a recovery that is
         // about to happen on its own is the wrong report.
+        connectProgress = -1
         sendStatus(STATUS_CONNECTING, "Reconnecting after $reason…")
         ConnectionLog.record("Auto reconnect #$reconnectAttempts in ${delay}s")
         reconnectTask?.cancel(false)
@@ -3494,6 +3586,18 @@ open class GuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunne
             }
             val chosenEnroll = candidateClean.let { CoreConfig.formatPeerForProtocol(it, protocol) }
             var outerConfig = CoreConfig.chainOuterJson(this, protocol, cleanIpOverride = chosenEnroll)
+            var shardUpstreamInjected = false
+            fun cleanupShardUpstream() {
+                if (!shardUpstreamInjected) return
+                shardUpstreamInjected = false
+                val userUpstream = prefs.getString("upstream_proxy", null)?.trim().orEmpty()
+                if (userUpstream.isNotBlank()) {
+                    runCatching { android.system.Os.setenv("AETHER_UPSTREAM", userUpstream, true) }
+                } else {
+                    runCatching { android.system.Os.unsetenv("AETHER_UPSTREAM") }
+                }
+                stopProvisioningShard()
+            }
             if (!IdentityProvisioner.hasIdentity(this, protocol)) {
                 ConnectionLog.record("Chain: outer leg ($protocol) needs identity provisioning")
                 val shardProxy = provisionIdentityThroughShard(protocol)
@@ -3503,6 +3607,7 @@ open class GuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunne
                         val json = JSONObject(outerConfig)
                         json.put("upstream_proxy", "socks5h://$shardProxy")
                         outerConfig = json.toString()
+                        shardUpstreamInjected = true
                     }
                 }
             }
@@ -3617,6 +3722,7 @@ open class GuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunne
             }.isSuccess
 
             if (!started) {
+                cleanupShardUpstream()
                 val err = NativeCore.lastError().ifBlank { "preparation failed" }
                 ConnectionLog.record("Chain: $label could not be prepared: $err")
                 ConnectionStepsStore.failLast("$label: $err")
@@ -3625,6 +3731,7 @@ open class GuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunne
             }
 
             if (awaitOuterProxy(budget)) {
+                cleanupShardUpstream()
                 // Remember what worked, so the next automatic connect starts here.
                 // Only meaningful for the full ladder: with a pin there is one entry
                 // and the index would refer to the wrong transport later.
@@ -3637,6 +3744,8 @@ open class GuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunne
                 ConnectionStepsStore.note("$label ready")
                 return label
             }
+
+            cleanupShardUpstream()
 
             if (stopRequested.get()) return null
             ConnectionStepsStore.failLast("$label did not connect")
@@ -3793,6 +3902,8 @@ open class GuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunne
         shardLastTx = -1L
         shardLastRx = -1L
         stopRequested.set(false)
+        sessionEstablished.set(false)
+        connectProgress = -1
         // Latched for the whole session — see [proxyMode]. Read once, here, so a
         // mid-session change of the setting cannot make teardown take the wrong
         // path.
@@ -4070,14 +4181,12 @@ open class GuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunne
                 if (currentProtocol.lowercase() in listOf("masque", "mim", "wom", "wg-over-masque")) {
                     CoreConfig.ensureCleanH2Peers(this@GuardVpnService, listOfNotNull(chosenEnrollIp))
                 }
-                val enrollHost = if (isManual) {
-                    manualEndpoint.removeSurrounding("[", "]").substringBefore(":")
-                } else if (rawCleanIp != null) {
-                    rawCleanIp.removeSurrounding("[", "]").substringBefore(":")
-                } else {
-                    "162.159.192.1"
+                val rawEnrollSource = when {
+                    isManual -> manualEndpoint
+                    rawCleanIp != null -> rawCleanIp
+                    else -> null
                 }
-                val enrollAddress = if (enrollHost.contains(":")) "[$enrollHost]:443" else "$enrollHost:443"
+                val enrollAddress = CoreConfig.formatEnrollAddress(rawEnrollSource)
                 runCatching { android.system.Os.setenv("AETHER_ENROLL_ADDRESS", enrollAddress, true) }
 
                 // Aether & WhiteAesther environment configuration (TLS Shaper & ECH)
@@ -4539,6 +4648,7 @@ open class GuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunne
 
     private fun stopTunnel(notify: Boolean = true, teardownService: Boolean = true) {
         stopRequested.set(true)
+        sessionEstablished.set(false)
         // The watchdog must go first: it is what turns a teardown into a
         // reconnect, and leaving it armed while we dismantle the data path would
         // make it fire on the wreckage of a session that is deliberately ending.
@@ -4578,6 +4688,7 @@ open class GuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunne
         }
         closePendingTunnel()
         TunnelStatus.isNativeTunMode = false
+        ConnectionStepsStore.reset()
         // Unconditional, like isNativeTunMode above: this flag is what keeps
         // isActive() true, so leaving it set after a teardown would make the UI
         // claim a proxy is up forever. Cleared for every path, including the ones
@@ -4776,6 +4887,13 @@ open class GuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunne
 
     private fun repostNotification() {
         if (!foregroundPosted) return
+        if (lastStatus == STATUS_DISCONNECTED) {
+            foregroundPosted = false
+            runCatching {
+                getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
+            }
+            return
+        }
         try {
             getSystemService(NotificationManager::class.java)
                 .notify(NOTIFICATION_ID, notification())
@@ -4813,6 +4931,7 @@ open class GuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunne
         // tun2socks up, reconnect) and every one funnels through sendStatus.
         when (status) {
             STATUS_CONNECTED -> {
+                sessionEstablished.set(true)
                 if (connectedSince == 0L) connectedSince = SystemClock.elapsedRealtime()
                 // The quick reconnect is over the moment a session reports connected.
                 // This is the latch's normal end: the scheduled restart cannot clear
@@ -5271,11 +5390,13 @@ open class GuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunne
         // the connecting state; only lastStatus may.
         val failed = lastStatus == STATUS_FAILED
         val connectedNow = lastStatus == STATUS_CONNECTED
-        val connecting = !failed && !connectedNow &&
+        val disconnected = lastStatus == STATUS_DISCONNECTED
+        val connecting = !failed && !connectedNow && !disconnected &&
             (lastStatus == STATUS_CONNECTING || lastStatus == STATUS_STARTING ||
                 lastStatus == STATUS_SCANNING || lastStatus.isEmpty())
 
         val title = when {
+            disconnected -> "VPN disconnected"
             failed -> "Connection failed"
             // Pause tears the tunnel down but keeps the service: lastStatus
             // stays CONNECTED, so without this branch the row kept claiming a
@@ -5283,10 +5404,12 @@ open class GuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunne
             paused.get() -> "VPN paused"
             connecting -> if (connectProgress >= 0) "Connecting… $connectProgress%" else "Connecting…"
             proxyMode -> "SOCKS proxy on ${CoreConfig.proxyListenPort(this)}"
-            else -> "VPN connected"
+            connected.get() || connectedNow -> "VPN connected"
+            else -> "VPN disconnected"
         }
 
         val contentText = when {
+            disconnected -> "Tunnel disconnected"
             paused.get() -> "Tap Reconnect to resume the tunnel"
             failed -> (lastDetail ?: "Tap to open the app for details").let { if (it.length > 80) it.take(77) + "…" else it }
             connecting -> (lastDetail ?: prettyProtocol()).let { if (it.length > 80) it.take(77) + "…" else it }
@@ -5634,7 +5757,7 @@ open class GuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunne
         if (IdentityProvisioner.hasIdentity(this, protocol)) return null
         val outcome = IdentityProvisioner.probeAndRaiseShard(
             this,
-            probe = !IdentityProvisioner.apiAlreadyMeasuredBlocked(),
+            probe = !IdentityProvisioner.apiAlreadyMeasuredBlocked(this),
         )
         if (outcome.direct) return null
         val listener = outcome.listener ?: run {

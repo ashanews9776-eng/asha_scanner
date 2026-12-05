@@ -99,6 +99,8 @@ object ConfigLinkBuilder {
     private fun isIpLiteral(s: String): Boolean =
         s.contains(":") || Regex("^\\d{1,3}(\\.\\d{1,3}){3}$").matches(s)
 
+    // 2095 is one of Cloudflare's plain-HTTP ports; listing it here forced
+    // security=tls onto configs that must stay plaintext. Same set as Tls.kt.
     private fun isCloudflareTlsPort(port: Int): Boolean =
-        port in listOf(443, 2053, 2083, 2087, 2095, 2096, 8443)
+        com.ahoura.asha_scanner_ip.core.net.Tls.isCloudflareTlsPort(port)
 }

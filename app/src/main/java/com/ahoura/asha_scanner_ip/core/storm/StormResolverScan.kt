@@ -116,9 +116,11 @@ object StormResolverScan {
         encryptionMethod: Int,
         engine: String,
     ): String = buildString {
-        appendLine("DOMAINS = [\"${domain.trim().trimEnd('.')}\"]")
+        // Escaped like the tunnel-mode renderer: both values come from a shared
+        // stormdns:// link, and an unescaped quote could inject config lines.
+        appendLine("DOMAINS = [\"${escapeToml(domain.trim().trimEnd('.'))}\"]")
         appendLine("DATA_ENCRYPTION_METHOD = $encryptionMethod")
-        appendLine("ENCRYPTION_KEY = \"${encryptionKey.trim()}\"")
+        appendLine("ENCRYPTION_KEY = \"${escapeToml(encryptionKey.trim())}\"")
         appendLine("PROTOCOL_TYPE = \"udp\"")
         appendLine("LISTEN_IP = \"127.0.0.1\"")
         appendLine("LISTEN_PORT = 0")
@@ -224,9 +226,19 @@ object StormResolverScan {
     class ScanHandle internal constructor(
         private val cancelled: AtomicBoolean,
         private val processes: () -> List<Process>,
+        private val workers: List<Thread> = emptyList(),
     ) {
-        /** True while at least one chunk process is still scanning. */
-        fun isAlive(): Boolean = !cancelled.get() && processes().any { it.isAlive }
+        /**
+         * True while at least one chunk is still scanning.
+         *
+         * Asks the worker THREADS, not the processes: start() returns before any
+         * process has been spawned, and a caller that polled processes right
+         * away saw "nothing alive", cancelled, and ended the scan with no
+         * results. A worker thread exists from the moment start() returns until
+         * its process has exited and been drained.
+         */
+        fun isAlive(): Boolean =
+            !cancelled.get() && (workers.any { it.isAlive } || processes().any { it.isAlive })
 
         /** Stops every running scan process; safe to call from any thread. */
         fun cancel() {
@@ -273,18 +285,27 @@ object StormResolverScan {
                     configFile.writeText(renderScanToml(domain, encryptionKey, encryptionMethod, engine))
                     resolversFile.writeText(chunk.joinToString("\n"))
 
+                    if (cancelled.get()) return@thread
                     process = ProcessBuilder(bin.absolutePath, "-config", configFile.absolutePath, "-resolvers", resolversFile.absolutePath)
                         .directory(runtimeDir)
                         .redirectErrorStream(true)
                         .start()
                     spawned.add(process!!)
+                    // cancel() may have run between the check above and add().
+                    if (cancelled.get()) {
+                        runCatching { process?.destroy() }
+                        return@thread
+                    }
 
                     val reader = process!!.inputStream.bufferedReader()
                     while (true) {
                         val line = reader.readLine() ?: break
+                        // Checked before delivery: after cancel() the caller has
+                        // already finalised its state, and a late event would
+                        // overwrite it.
+                        if (cancelled.get()) break
                         val telemetry = parseScanLine(line) ?: continue
                         onEvent(telemetry)
-                        if (cancelled.get()) break
                     }
                 } catch (e: Exception) {
                     if (!cancelled.get()) {
@@ -304,7 +325,10 @@ object StormResolverScan {
         thread(name = "wdscan-watchdog", isDaemon = true) {
             val deadline = System.currentTimeMillis() + CHUNK_TIMEOUT_MS
             while (System.currentTimeMillis() < deadline) {
-                if (cancelled.get() || spawned.isEmpty()) break
+                // Worker threads, not spawned processes: the watchdog starts
+                // before any process exists, so "no processes yet" used to end
+                // it on its first tick and the timeout was never enforced.
+                if (cancelled.get() || threads.none { it.isAlive }) break
                 try {
                     Thread.sleep(1_000)
                 } catch (_: InterruptedException) {
@@ -318,6 +342,6 @@ object StormResolverScan {
             }
         }
 
-        return ScanHandle(cancelled) { spawned.toList() }
+        return ScanHandle(cancelled, { spawned.toList() }, threads)
     }
 }

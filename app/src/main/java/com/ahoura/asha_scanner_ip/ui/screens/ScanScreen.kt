@@ -33,7 +33,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -74,11 +74,13 @@ import com.ahoura.asha_scanner_ip.ui.theme.GoldC
 import com.ahoura.asha_scanner_ip.ui.theme.AccentBorder
 import com.ahoura.asha_scanner_ip.ui.theme.AccentMuted
 import com.ahoura.asha_scanner_ip.ui.theme.BorderC
+import com.ahoura.asha_scanner_ip.ui.theme.OnAccent
 import com.ahoura.asha_scanner_ip.ui.theme.OrangeC
 import com.ahoura.asha_scanner_ip.ui.theme.ProgressGradient
 import com.ahoura.asha_scanner_ip.ui.theme.Rajdhani
 import com.ahoura.asha_scanner_ip.ui.theme.RedC
 import com.ahoura.asha_scanner_ip.ui.theme.ShareTechMono
+import com.ahoura.asha_scanner_ip.ui.theme.SurfaceAltC
 import com.ahoura.asha_scanner_ip.ui.theme.SurfaceC
 import com.ahoura.asha_scanner_ip.ui.theme.TextFadedC
 import com.ahoura.asha_scanner_ip.ui.theme.TextMutedC
@@ -89,7 +91,7 @@ private val SORT_TABS = listOf("AVG↑", "LOSS", "JITTER", "SPEED", "COLO")
 
 @Composable
 fun ScanLiveScreen(vm: ScanViewModel, onCancel: () -> Unit, onFinished: () -> Unit) {
-    val state by vm.state.collectAsState()
+    val state by vm.state.collectAsStateWithLifecycle()
     val p = state.progress
     val s = LocalStrings.current
     val lang = LocalLang.current
@@ -175,7 +177,7 @@ fun ScanLiveScreen(vm: ScanViewModel, onCancel: () -> Unit, onFinished: () -> Un
         Spacer8()
         Box(
             Modifier.fillMaxWidth().height(80.dp).clip(RoundedCornerShape(6.dp))
-                .background(Color.Black.copy(alpha = 0.3f)).border(0.5.dp, BorderC.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
+                .background(SurfaceAltC).border(1.dp, BorderC, RoundedCornerShape(10.dp))
                 .padding(8.dp)
         ) {
             val logScroll = rememberScrollState()
@@ -372,7 +374,7 @@ private fun QualityGuideSheet(onDismiss: () -> Unit) {
 private fun GuideRow(label: String, color: Color, desc: String) {
     Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(24.dp).clip(CircleShape).background(color), contentAlignment = Alignment.Center) {
-            Text(label, color = Color.Black, fontWeight = FontWeight.Bold, fontSize = 12.sp, fontFamily = ShareTechMono)
+            Text(label, color = OnAccent, fontWeight = FontWeight.Bold, fontSize = 12.sp, fontFamily = ShareTechMono)
         }
         Box(Modifier.size(12.dp))
         Text(desc, color = TextPrimaryC, fontFamily = Vazirmatn, fontSize = 11.sp)
@@ -447,7 +449,7 @@ private fun ResultRow(r: ScanResult, onClick: () -> Unit) {
             Modifier.size(18.dp).clip(CircleShape).background(gradeColor(grade)),
             contentAlignment = Alignment.Center
         ) {
-            Text(grade.label, color = Color.Black, fontSize = 9.sp, fontWeight = FontWeight.Bold, fontFamily = ShareTechMono)
+            Text(grade.label, color = OnAccent, fontSize = 9.sp, fontWeight = FontWeight.Bold, fontFamily = ShareTechMono)
         }
         Spacer(Modifier.size(8.dp))
         Column(Modifier.weight(1f)) {

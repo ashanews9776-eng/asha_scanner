@@ -2,7 +2,7 @@ package com.ahoura.asha_scanner_ip.ui.i18n
 
 import androidx.compose.runtime.staticCompositionLocalOf
 
-enum class Lang(val code: String) { FA("fa"), EN("en") }
+typealias Lang = com.ahoura.asha_scanner_ip.core.model.Lang
 
 /**
  * All user-facing prose for the current terminal UI, resolved per language so the
@@ -196,6 +196,60 @@ interface AppStrings {
     val dnsTargetDomain: String
     val dnsWarningHighWorkers: String
     val dnsSearchHint: String
+    val dnsTabTuner: String
+    val dnsTabHunter: String
+    val dnsHunterTitle: String
+    val dnsHunterSubtitle: String
+    val dnsTargetTwitter: String
+    val dnsTargetYoutube: String
+    val dnsTargetCustom: String
+    val dnsScopeCurated: String
+    val dnsScopeIsps: String
+    val dnsScopeCustom: String
+    val dnsCleanNodes: String
+    val dnsPoisonedNodes: String
+    val dnsSecureNodes: String
+    val dnsScannedNodes: String
+    val dnsStartHunt: String
+    val dnsStopHunt: String
+    val dnsFilterAll: String
+    val dnsFilterClean: String
+    val dnsFilterSecure: String
+    val dnsFilterPoisoned: String
+    val dnsSortLatency: String
+    val dnsSortName: String
+    val dnsSortStatus: String
+    val dnsCatSecure: String
+    val dnsDohUrl: String
+    val dnsSecondaryIp: String
+    val dnsWebsite: String
+    val dnsCopyIp: String
+    val dnsCopyDoh: String
+    val dnsApplyVpn: String
+    val dnsSelectAll: String
+    val dnsClearAll: String
+    val dnsCustomCidrPrompt: String
+    val dnsPoisonedWarning: String
+    val dnsVerifiedClean: String
+    // Appearance, Font Scaling & Theme Settings
+    val secAppearanceSettings: String
+    val settingsLanguage: String
+    val settingsFontSize: String
+    val settingsFontNormal: String
+    val settingsFontLarge: String
+    val settingsFontExtraLarge: String
+    val settingsFontHint: String
+    val settingsTheme: String
+    val settingsThemeCyber: String
+    val settingsThemeLight: String
+    val settingsThemeOled: String
+    val settingsThemeSlate: String
+    val settingsThemeHint: String
+    val settingsCheckUpdate: String
+    val settingsCheckingUpdate: String
+    val settingsUpdateAvailable: String
+    val settingsUpdateLatest: String
+    val settingsDownloadUpdate: String
     // StormDNS Auto-Tune (measured MTU profiles)
     val stormTune: String
     val stormTuneDesc: String
@@ -356,6 +410,7 @@ interface AppStrings {
     val showSystemApps: String
     val selectAll: String
     val deselectAll: String
+    val autoSelectDomestic: String
     val appsSelected: String
     val noAppsFound: String
     val splitTunnelNoAppsWarning: String
@@ -391,6 +446,9 @@ interface AppStrings {
     val ipLeakTitle: String
     val checkIpLocation: String
     val checkingIp: String
+    val exitCheckUnavailable: String
+    val warpActionsNeedWarpIp: String
+    val speedTestDirectNote: String
     val ipSecure: String
     val ipLeakWarning: String
     val city: String
@@ -446,6 +504,7 @@ interface AppStrings {
     val dockHome: String
     val dockScanner: String
     val dockTools: String
+    val dockSettings: String
     val latencyUltra: String
     val latencyFast: String
     val latencyNormal: String
@@ -476,6 +535,92 @@ interface AppStrings {
     val arcReactorReady: String
     val arcReactorConnecting: String
     val arcReactorSecured: String
+
+    // SNI & CDN IP Spoofing
+    val sniSpoofTitle: String
+    val sniSpoofDesc: String
+    val sniSpoofDomainLabel: String
+    val sniSpoofDomainHint: String
+    val sniSpoofOverrideIpLabel: String
+    val sniSpoofOverrideIpHint: String
+    val useFastestCleanIp: String
+    val convertToSpoofBtn: String
+    val configConvertedSuccess: String
+
+    // Multi-CDN Scanner
+    val cdnProviderTitle: String
+    val cdnProviderDesc: String
+
+    // Domain IP Resolver
+    val domainResolverTitle: String
+    val domainResolverSubtitle: String
+    val domainInputLabel: String
+    val domainInputPlaceholder: String
+    val resolveDomainBtn: String
+    val resolvingDomainStatus: String
+    val resolvedAddressesCount: String
+    val copyAllAddresses: String
+    val scanResolvedIps: String
+    val applyAsCleanIp: String
+    val noIpsFoundForDomain: String
+
+    // Subscriptions, Multi-Protocol, Auto-Select, Chaining, Routing & Backup
+    val tabServers: String
+    val tabSubscriptions: String
+    val tabAddImport: String
+    val autoSelectFastest: String
+    val testingAllServers: String
+    val supportedProtocolsHint: String
+    val pasteAnythingPlaceholder: String
+    val subscriptionUrlLabel: String
+    val subscriptionUrlPlaceholder: String
+    val subscriptionNamePlaceholder: String
+    val addSubscriptionBtn: String
+    val refreshAllSubs: String
+    val noSubscriptionsYet: String
+    val noSubscriptionsHint: String
+    val subServersCount: String
+    val subExpiresInDays: String
+    val subExpired: String
+    val subUnlimited: String
+    val chainRelayTitle: String
+    val chainRelayNone: String
+    val chainRelayHint: String
+    val chainViaLabel: String
+    val routingRulesTitle: String
+    val routingRulesSubtitle: String
+    val routingQuickPresets: String
+    val routingBypassLan: String
+    val routingBypassLanDesc: String
+    val routingBlockAds: String
+    val routingBlockAdsDesc: String
+    val routingBlockTorrent: String
+    val routingBlockTorrentDesc: String
+    val routingBlockQuic: String
+    val routingBlockQuicDesc: String
+    val routingCustomRules: String
+    val routingAddRule: String
+    val routingRuleName: String
+    val routingRuleTarget: String
+    val routingRuleTargetHint: String
+    val routingActionProxy: String
+    val routingActionDirect: String
+    val routingActionBlock: String
+    val routingNoCustomRules: String
+    val routingInvalidTarget: String
+    val backupSectionTitle: String
+    val backupCardDesc: String
+    val backupExportBtn: String
+    val backupImportBtn: String
+    val backupExportSuccess: String
+    val backupImportSuccess: String
+    val backupImportFailed: String
+    val torBridgeManual: String
+    val torManualBridgesTitle: String
+    val torManualBridgesHint: String
+    val torManualBridgesSave: String
+    val torManualBridgesClear: String
+    val torManualBridgesSaved: String
 }
 
 
@@ -656,6 +801,60 @@ internal object EN : AppStrings {
     override val dnsTargetDomain: String = "Probe Target"
     override val dnsWarningHighWorkers: String = "High worker count may increase network jitter."
     override val dnsSearchHint: String = "Search name or IP..."
+    override val dnsTabTuner: String = "DNS Tuner"
+    override val dnsTabHunter: String = "DNS Hunter"
+    override val dnsHunterTitle: String = "Clean DNS Hunter & Anti-Poisoning"
+    override val dnsHunterSubtitle: String = "Hunts unpoisoned DNS cache nodes & verifies authentic IP signatures"
+    override val dnsTargetTwitter: String = "X / Twitter"
+    override val dnsTargetYoutube: String = "YouTube"
+    override val dnsTargetCustom: String = "Custom Domain"
+    override val dnsScopeCurated: String = "Curated DNS"
+    override val dnsScopeIsps: String = "Iran ISPs"
+    override val dnsScopeCustom: String = "Custom CIDR"
+    override val dnsCleanNodes: String = "Clean Nodes"
+    override val dnsPoisonedNodes: String = "Poisoned"
+    override val dnsSecureNodes: String = "Secure DoH"
+    override val dnsScannedNodes: String = "Scanned"
+    override val dnsStartHunt: String = "START HUNTING"
+    override val dnsStopHunt: String = "STOP HUNTING"
+    override val dnsFilterAll: String = "All"
+    override val dnsFilterClean: String = "Clean"
+    override val dnsFilterSecure: String = "DoH"
+    override val dnsFilterPoisoned: String = "Poisoned"
+    override val dnsSortLatency: String = "Sort by Latency"
+    override val dnsSortName: String = "Sort by Name"
+    override val dnsSortStatus: String = "Sort by Status"
+    override val dnsCatSecure: String = "Secure (DoH)"
+    override val dnsDohUrl: String = "DoH Endpoint"
+    override val dnsSecondaryIp: String = "Secondary IP"
+    override val dnsWebsite: String = "Website"
+    override val dnsCopyIp: String = "Copy IP"
+    override val dnsCopyDoh: String = "Copy DoH URL"
+    override val dnsApplyVpn: String = "Apply as Tunnel DNS"
+    override val dnsSelectAll: String = "Select All"
+    override val dnsClearAll: String = "Clear"
+    override val dnsCustomCidrPrompt: String = "Enter CIDR ranges (e.g. 178.22.122.0/24), one per line:"
+    override val dnsPoisonedWarning: String = "Poisoned / Hijacked IP detected"
+    override val dnsVerifiedClean: String = "Authentic IP Signature Verified"
+    // Appearance, Font Scaling & Theme Settings
+    override val secAppearanceSettings: String = "Settings & Appearance"
+    override val settingsLanguage: String = "App Language"
+    override val settingsFontSize: String = "Font & Text Size"
+    override val settingsFontNormal: String = "Normal (100%)"
+    override val settingsFontLarge: String = "Large (115%)"
+    override val settingsFontExtraLarge: String = "Extra Large (130%)"
+    override val settingsFontHint: String = "Improves legibility for users wearing glasses"
+    override val settingsTheme: String = "Theme & Colors"
+    override val settingsThemeCyber: String = "Obsidian Dark"
+    override val settingsThemeLight: String = "Daylight Light"
+    override val settingsThemeOled: String = "AMOLED Contrast"
+    override val settingsThemeSlate: String = "Deep Slate"
+    override val settingsThemeHint: String = "Switch between dark, daylight light, eye-care slate, and high-contrast AMOLED"
+    override val settingsCheckUpdate: String = "Check for Updates"
+    override val settingsCheckingUpdate: String = "Checking for new version..."
+    override val settingsUpdateAvailable: String = "New version available"
+    override val settingsUpdateLatest: String = "You are on the latest version"
+    override val settingsDownloadUpdate: String = "Download Update"
     override val stormTune: String = "StormDNS Auto-Tune"
     override val stormTuneDesc: String = "Tests measured MTU profiles on your carrier and keeps the fastest one for the DNS tunnel. Needs an active StormDNS profile; run while the VPN is off."
     override val stormTuneRun: String = "RUN AUTO-TUNE"
@@ -815,6 +1014,7 @@ internal object EN : AppStrings {
     override val showSystemApps: String = "Show system apps"
     override val selectAll: String = "Select All"
     override val deselectAll: String = "Clear"
+    override val autoSelectDomestic: String = "⚡ Auto-Select Banking & Domestic Apps"
     override val appsSelected: String = "apps selected"
     override val noAppsFound: String = "No applications found"
     override val splitTunnelNoAppsWarning: String = "Select at least one app for traffic to route through VPN."
@@ -850,6 +1050,9 @@ internal object EN : AppStrings {
     override val ipLeakTitle: String = "Exit IP & Location"
     override val checkIpLocation: String = "Check IP"
     override val checkingIp: String = "Checking..."
+    override val exitCheckUnavailable: String = "This transport has no local proxy port, so the app cannot look up the exit IP from inside the tunnel. The exit shown above comes from the tunnel itself."
+    override val warpActionsNeedWarpIp: String = "WARP / MASQUE connect needs a WARP gateway address (162.159.19x.x). This is a Cloudflare CDN edge — use it with your own VLESS/Trojan config instead."
+    override val speedTestDirectNote: String = "This transport has no local proxy port — the test below measures your direct connection, not the tunnel."
     override val ipSecure: String = "SECURE (Outside Iran)"
     override val ipLeakWarning: String = "DIRECT / LEAK (Inside Iran)"
     override val city: String = "City"
@@ -905,6 +1108,7 @@ internal object EN : AppStrings {
     override val dockHome: String = "Dashboard"
     override val dockScanner: String = "Scanner"
     override val dockTools: String = "Tools"
+    override val dockSettings: String = "Settings"
     override val latencyUltra: String = "Ultra Fast · Gaming & Stream"
     override val latencyFast: String = "High Speed · Calls & Social"
     override val latencyNormal: String = "Stable · Web Browsing"
@@ -935,6 +1139,92 @@ internal object EN : AppStrings {
     override val arcReactorReady: String = "READY TO CONNECT"
     override val arcReactorConnecting: String = "SECURING TUNNEL…"
     override val arcReactorSecured: String = "SECURE & ENCRYPTED"
+
+    // SNI & CDN IP Spoofing
+    override val sniSpoofTitle: String = "SNI & CDN IP Camouflage"
+    override val sniSpoofDesc: String = "Masks TLS handshake with an unblocked domain to bypass DPI censorship while routing through CDN"
+    override val sniSpoofDomainLabel: String = "Spoofed SNI Domain"
+    override val sniSpoofDomainHint: String = "e.g. speed.cloudflare.com"
+    override val sniSpoofOverrideIpLabel: String = "Clean CDN IP Override"
+    override val sniSpoofOverrideIpHint: String = "Direct connect IP (optional)"
+    override val useFastestCleanIp: String = "⚡ Use Fastest Clean IP"
+    override val convertToSpoofBtn: String = "Convert to Spoof Link"
+    override val configConvertedSuccess: String = "Config converted to SNI Spoof and copied!"
+
+    // Multi-CDN Scanner
+    override val cdnProviderTitle: String = "Target CDN Provider"
+    override val cdnProviderDesc: String = "Select CDN to scan clean Anycast edge IPs"
+
+    // Domain IP Resolver
+    override val domainResolverTitle: String = "Domain IP Resolver"
+    override val domainResolverSubtitle: String = "Resolve all Anycast IPs behind any domain & measure live latency"
+    override val domainInputLabel: String = "Target Domain"
+    override val domainInputPlaceholder: String = "speed.cloudflare.com, zoom.us, etc."
+    override val resolveDomainBtn: String = "RESOLVE"
+    override val resolvingDomainStatus: String = "Resolving DNS records and measuring latency..."
+    override val resolvedAddressesCount: String = "Resolved IPs"
+    override val copyAllAddresses: String = "Copy All IPs"
+    override val scanResolvedIps: String = "Scan These IPs"
+    override val applyAsCleanIp: String = "Apply as Clean IP"
+    override val noIpsFoundForDomain: String = "No IP records found for this domain"
+
+    // Subscriptions, Multi-Protocol, Auto-Select, Chaining, Routing & Backup
+    override val tabServers: String = "Servers"
+    override val tabSubscriptions: String = "Subscriptions"
+    override val tabAddImport: String = "Add / Import"
+    override val autoSelectFastest: String = "Auto-Select Fastest"
+    override val testingAllServers: String = "Testing servers…"
+    override val supportedProtocolsHint: String = "VLESS · VMess · Trojan · SS · Hysteria2 · WireGuard · SOCKS · JSON · Sub URL"
+    override val pasteAnythingPlaceholder: String = "Paste 1 or more links, Xray JSON, WireGuard .conf, or a subscription URL"
+    override val subscriptionUrlLabel: String = "Subscription URL"
+    override val subscriptionUrlPlaceholder: String = "https://example.com/sub/..."
+    override val subscriptionNamePlaceholder: String = "Label (optional)"
+    override val addSubscriptionBtn: String = "Add & Sync Subscription"
+    override val refreshAllSubs: String = "Sync All"
+    override val noSubscriptionsYet: String = "No subscriptions added"
+    override val noSubscriptionsHint: String = "Add a V2Ray/Xray subscription link to sync servers and track quota & expiry."
+    override val subServersCount: String = "%d servers"
+    override val subExpiresInDays: String = "%d days left"
+    override val subExpired: String = "Expired"
+    override val subUnlimited: String = "Unlimited"
+    override val chainRelayTitle: String = "2-Hop Proxy Chain (Entry Relay)"
+    override val chainRelayNone: String = "Direct (No Relay)"
+    override val chainRelayHint: String = "Route this server through another saved server first (e.g. Iran/CF Relay → Foreign Exit)."
+    override val chainViaLabel: String = "via"
+    override val routingRulesTitle: String = "Routing Rules"
+    override val routingRulesSubtitle: String = "Control which traffic goes Direct, through VPN, or is Blocked"
+    override val routingQuickPresets: String = "Quick Rules (1-Tap)"
+    override val routingBypassLan: String = "Bypass Local Network (LAN)"
+    override val routingBypassLanDesc: String = "Keep routers, printers, and local devices direct"
+    override val routingBlockAds: String = "Block Ads & Trackers"
+    override val routingBlockAdsDesc: String = "Block common mobile ad networks and trackers"
+    override val routingBlockTorrent: String = "Block BitTorrent (P2P)"
+    override val routingBlockTorrentDesc: String = "Prevent P2P traffic from leaking or tripping server limits"
+    override val routingBlockQuic: String = "Block QUIC (UDP 443)"
+    override val routingBlockQuicDesc: String = "Force browsers onto stable TCP/TLS when UDP is throttled"
+    override val routingCustomRules: String = "Custom Domain / IP Rules"
+    override val routingAddRule: String = "Add Rule"
+    override val routingRuleName: String = "Rule Label"
+    override val routingRuleTarget: String = "Domain, IP/CIDR, or Port"
+    override val routingRuleTargetHint: String = "e.g. example.com, full:site.ir, 192.168.1.0/24, geosite:telegram"
+    override val routingActionProxy: String = "Proxy"
+    override val routingActionDirect: String = "Direct"
+    override val routingActionBlock: String = "Block"
+    override val routingNoCustomRules: String = "No custom rules yet. Tap Add Rule to route a specific site or IP."
+    override val routingInvalidTarget: String = "Enter a valid domain, IP/CIDR, or supported geosite/geoip tag"
+    override val backupSectionTitle: String = "Backup & Restore"
+    override val backupCardDesc: String = "Save all your servers, subscriptions, routing rules, and preferences to one JSON file."
+    override val backupExportBtn: String = "Export Backup"
+    override val backupImportBtn: String = "Restore Backup"
+    override val backupExportSuccess: String = "Backup saved successfully ✓"
+    override val backupImportSuccess: String = "Backup restored successfully ✓"
+    override val backupImportFailed: String = "Invalid or unreadable backup file"
+    override val torBridgeManual: String = "Manual"
+    override val torManualBridgesTitle: String = "Custom Tor Bridges"
+    override val torManualBridgesHint: String = "Paste obfs4 / webtunnel / snowflake bridge lines (one per line)"
+    override val torManualBridgesSave: String = "Save Bridges"
+    override val torManualBridgesClear: String = "Clear"
+    override val torManualBridgesSaved: String = "Manual bridges saved ✓"
 }
 
 
@@ -1115,6 +1405,60 @@ internal object FA : AppStrings {
     override val dnsTargetDomain: String = "دامنه تست"
     override val dnsWarningHighWorkers: String = "تعداد زیاد ورکر ممکن است جیتر شبکه را افزایش دهد."
     override val dnsSearchHint: String = "جستجوی نام یا آی‌پی..."
+    override val dnsTabTuner: String = "اسکنر و بنچمارک"
+    override val dnsTabHunter: String = "شکارچی دی‌ان‌اس تمیز"
+    override val dnsHunterTitle: String = "شکارچی دی‌ان‌اس ضد مسمومیت"
+    override val dnsHunterSubtitle: String = "یافتن سرورهای دی‌ان‌اس بدون مسمومیت و بررسی امضای معتبر آی‌پی"
+    override val dnsTargetTwitter: String = "توییتر / X"
+    override val dnsTargetYoutube: String = "یوتیوب"
+    override val dnsTargetCustom: String = "دامنه دلخواه"
+    override val dnsScopeCurated: String = "سرورهای منتخب"
+    override val dnsScopeIsps: String = "اپراتورهای ایران"
+    override val dnsScopeCustom: String = "ساب‌نت دلخواه"
+    override val dnsCleanNodes: String = "تمیز (بدون فیلتر)"
+    override val dnsPoisonedNodes: String = "مسموم (فیلتر)"
+    override val dnsSecureNodes: String = "پشتیبانی DoH"
+    override val dnsScannedNodes: String = "اسکن شده"
+    override val dnsStartHunt: String = "شروع شکار دی‌ان‌اس"
+    override val dnsStopHunt: String = "توقف اسکن"
+    override val dnsFilterAll: String = "همه"
+    override val dnsFilterClean: String = "تمیز"
+    override val dnsFilterSecure: String = "DoH"
+    override val dnsFilterPoisoned: String = "مسموم"
+    override val dnsSortLatency: String = "مرتب‌سازی بر اساس پینگ"
+    override val dnsSortName: String = "مرتب‌سازی بر اساس نام"
+    override val dnsSortStatus: String = "مرتب‌سازی بر اساس وضعیت"
+    override val dnsCatSecure: String = "امن (DoH)"
+    override val dnsDohUrl: String = "آدرس DoH"
+    override val dnsSecondaryIp: String = "آی‌پی دوم"
+    override val dnsWebsite: String = "وب‌سایت"
+    override val dnsCopyIp: String = "کپی آی‌پی"
+    override val dnsCopyDoh: String = "کپی آدرس DoH"
+    override val dnsApplyVpn: String = "اعمال به عنوان DNS تونل"
+    override val dnsSelectAll: String = "انتخاب همه"
+    override val dnsClearAll: String = "پاک کردن"
+    override val dnsCustomCidrPrompt: String = "محدوده‌های CIDR را وارد کنید (یک مورد در هر خط):"
+    override val dnsPoisonedWarning: String = "پاسخ مسموم / فیلترشده توسط ISP شناسایی شد"
+    override val dnsVerifiedClean: String = "امضای آی‌پی واقعی تأیید شد"
+    // Appearance, Font Scaling & Theme Settings
+    override val secAppearanceSettings: String = "تنظیمات و ظاهر برنامه"
+    override val settingsLanguage: String = "زبان برنامه"
+    override val settingsFontSize: String = "اندازه فونت و نوشته‌ها"
+    override val settingsFontNormal: String = "عادی (۱۰۰٪)"
+    override val settingsFontLarge: String = "بزرگ (۱۱۵٪)"
+    override val settingsFontExtraLarge: String = "خیلی بزرگ (۱۳۰٪)"
+    override val settingsFontHint: String = "افزایش خوانایی و وضوح متن برای افراد عینکی"
+    override val settingsTheme: String = "پوسته و رنگ‌بندی"
+    override val settingsThemeCyber: String = "تاریک مدرن"
+    override val settingsThemeLight: String = "روشن (روز)"
+    override val settingsThemeOled: String = "AMOLED کنتراست بالا"
+    override val settingsThemeSlate: String = "خاکستری ملایم"
+    override val settingsThemeHint: String = "انتخاب بین تم تاریک مدرن، روشن روز، خاکستری مراقبت چشم و مشکی خالص"
+    override val settingsCheckUpdate: String = "بررسی به‌روزرسانی"
+    override val settingsCheckingUpdate: String = "در حال بررسی نسخه جدید..."
+    override val settingsUpdateAvailable: String = "نسخه جدید موجود است"
+    override val settingsUpdateLatest: String = "شما از آخرین نسخه استفاده می‌کنید"
+    override val settingsDownloadUpdate: String = "دانلود نسخه جدید"
     override val stormTune: String = "تنظیم خودکار StormDNS"
     override val stormTuneDesc: String = "پروفایل‌های MTU اندازه‌گیری‌شده را روی اپراتور تو تست می‌کند و سریع‌ترین را برای تونل DNS نگه می‌دارد. به یک پروفایل StormDNS فعال نیاز دارد و باید VPN خاموش باشد."
     override val stormTuneRun: String = "اجرای تنظیم خودکار"
@@ -1274,6 +1618,7 @@ internal object FA : AppStrings {
     override val showSystemApps: String = "نمایش برنامه‌های سیستمی"
     override val selectAll: String = "انتخاب همه"
     override val deselectAll: String = "پاک کردن"
+    override val autoSelectDomestic: String = "⚡ انتخاب هوشمند بانک‌ها و برنامه‌های ایرانی"
     override val appsSelected: String = "برنامه انتخاب‌شده"
     override val noAppsFound: String = "برنامه‌ای یافت نشد"
     override val splitTunnelNoAppsWarning: String = "حداقل یک برنامه را برای عبور از فیلترشکن انتخاب کنید."
@@ -1309,6 +1654,9 @@ internal object FA : AppStrings {
     override val ipLeakTitle: String = "آی‌پی و لوکیشن خروجی"
     override val checkIpLocation: String = "بررسی آی‌پی"
     override val checkingIp: String = "در حال استعلام..."
+    override val exitCheckUnavailable: String = "این روش اتصال پورت پراکسی محلی ندارد، بنابراین برنامه نمی‌تواند آی‌پی خروجی را از داخل تونل استعلام کند. آی‌پی خروجی نمایش‌داده‌شده از خود تونل گزارش شده است."
+    override val warpActionsNeedWarpIp: String = "اتصال WARP / MASQUE به آدرس درگاه WARP (مثل 162.159.19x.x) نیاز دارد. این آی‌پی یک لبه‌ی CDN کلودفلر است؛ آن را با کانفیگ VLESS/Trojan خودتان استفاده کنید."
+    override val speedTestDirectNote: String = "این روش اتصال پورت پراکسی محلی ندارد؛ تست زیر سرعت اتصال مستقیم شما را می‌سنجد، نه تونل را."
     override val ipSecure: String = "امن (خارج از ایران)"
     override val ipLeakWarning: String = "مستقیم / بدون محافظت (داخل ایران)"
     override val city: String = "شهر"
@@ -1364,6 +1712,7 @@ internal object FA : AppStrings {
     override val dockHome: String = "داشبورد"
     override val dockScanner: String = "اسکنر"
     override val dockTools: String = "ابزارها"
+    override val dockSettings: String = "تنظیمات"
     override val latencyUltra: String = "🚀 عالی برای گیمینگ و اینستاگرام"
     override val latencyFast: String = "⚡ پرسرعت برای تماس و تلگرام"
     override val latencyNormal: String = "🌐 پایدار و مناسب وب‌گردی"
@@ -1394,6 +1743,92 @@ internal object FA : AppStrings {
     override val arcReactorReady: String = "آماده اتصال امن"
     override val arcReactorConnecting: String = "در حال برقراری امنیت…"
     override val arcReactorSecured: String = "تونل ایمن و فعال"
+
+    // SNI & CDN IP Spoofing
+    override val sniSpoofTitle: String = "استتار و تغییر SNI و CDN"
+    override val sniSpoofDesc: String = "تغییر SNI در هندشیک TLS به یک دامنه مجاز و سفید جهت فریب DPI و دور زدن کامل فیلترینگ"
+    override val sniSpoofDomainLabel: String = "دامنه استتار SNI"
+    override val sniSpoofDomainHint: String = "مثلاً speed.cloudflare.com"
+    override val sniSpoofOverrideIpLabel: String = "جایگزینی آی‌پی تمیز CDN"
+    override val sniSpoofOverrideIpHint: String = "آی‌پی اتصال مستقیم (اختیاری)"
+    override val useFastestCleanIp: String = "⚡ استفاده از سریع‌ترین آی‌پی تمیز"
+    override val convertToSpoofBtn: String = "تبدیل به لینک اسپوف"
+    override val configConvertedSuccess: String = "کانفیگ با استتار SNI آماده و در کلیپ‌بورد کپی شد!"
+
+    // Multi-CDN Scanner
+    override val cdnProviderTitle: String = "انتخاب شبکه توزیع محتوا (CDN)"
+    override val cdnProviderDesc: String = "انتخاب شبکه CDN جهت اسکن آی‌پی‌های تمیز لبه"
+
+    // Domain IP Resolver
+    override val domainResolverTitle: String = "جستجو و تفکیک آی‌پی دامنه"
+    override val domainResolverSubtitle: String = "یافتن تمام آی‌پی‌های Anycast پشت دامنه و بررسی پینگ مستقیم"
+    override val domainInputLabel: String = "دامنه مورد نظر"
+    override val domainInputPlaceholder: String = "مثلاً speed.cloudflare.com یا zoom.us"
+    override val resolveDomainBtn: String = "جستجو و بررسی آی‌پی‌ها"
+    override val resolvingDomainStatus: String = "در حال دریافت رکوردهای DNS و بررسی پینگ..."
+    override val resolvedAddressesCount: String = "آی‌پی‌های شناسایی شده"
+    override val copyAllAddresses: String = "کپی همه آی‌پی‌ها"
+    override val scanResolvedIps: String = "اسکن این آی‌پی‌ها"
+    override val applyAsCleanIp: String = "تنظیم به عنوان آی‌پی تمیز"
+    override val noIpsFoundForDomain: String = "هیچ آی‌پی برای این دامنه یافت نشد"
+
+    // Subscriptions, Multi-Protocol, Auto-Select, Chaining, Routing & Backup
+    override val tabServers: String = "سرورها"
+    override val tabSubscriptions: String = "اشتراک‌ها"
+    override val tabAddImport: String = "افزودن"
+    override val autoSelectFastest: String = "انتخاب خودکار سریع‌ترین"
+    override val testingAllServers: String = "در حال تست سرورها…"
+    override val supportedProtocolsHint: String = "پشتیبانی از VLESS · VMess · Trojan · SS · Hysteria2 · WireGuard · SOCKS · JSON · لینک ساب"
+    override val pasteAnythingPlaceholder: String = "یک یا چند لینک کانفیگ، Xray JSON، فایل WireGuard یا لینک اشتراک را اینجا بچسبانید"
+    override val subscriptionUrlLabel: String = "لینک اشتراک (Subscription)"
+    override val subscriptionUrlPlaceholder: String = "https://example.com/sub/..."
+    override val subscriptionNamePlaceholder: String = "نام دلخواه اشتراک (اختیاری)"
+    override val addSubscriptionBtn: String = "افزودن و دریافت سرورها"
+    override val refreshAllSubs: String = "بروزرسانی همه"
+    override val noSubscriptionsYet: String = "هنوز اشتراکی اضافه نشده"
+    override val noSubscriptionsHint: String = "لینک اشتراک V2Ray/Xray خود را اضافه کنید تا سرورها، حجم باقی‌مانده و تاریخ انقضا خودکار نمایش داده شوند."
+    override val subServersCount: String = "%d سرور"
+    override val subExpiresInDays: String = "%d روز باقی‌مانده"
+    override val subExpired: String = "منقضی شده"
+    override val subUnlimited: String = "نامحدود"
+    override val chainRelayTitle: String = "زنجیره دوپله‌ای (سرور واسط)"
+    override val chainRelayNone: String = "مستقیم (بدون سرور واسط)"
+    override val chainRelayHint: String = "ترافیک این سرور ابتدا از طریق یک سرور دیگر عبور کند (مثلاً سرور واسط ایران/کلودفلر ← سرور خارج)."
+    override val chainViaLabel: String = "از طریق"
+    override val routingRulesTitle: String = "قوانین مسیریابی"
+    override val routingRulesSubtitle: String = "تعیین کنید کدام سایت‌ها مستقیم، از طریق VPN یا مسدود شوند"
+    override val routingQuickPresets: String = "قوانین آماده (تک‌لمسی)"
+    override val routingBypassLan: String = "عبور مستقیم شبکه محلی (LAN)"
+    override val routingBypassLanDesc: String = "مودم، پرینتر و دستگاه‌های شبکه داخلی بدون VPN باز شوند"
+    override val routingBlockAds: String = "مسدودسازی تبلیغات و ردیاب‌ها"
+    override val routingBlockAdsDesc: String = "مسدود کردن شبکه‌های رایج تبلیغات و ردیاب موبایل"
+    override val routingBlockTorrent: String = "مسدودسازی تورنت (BitTorrent)"
+    override val routingBlockTorrentDesc: String = "جلوگیری از عبور ترافیک P2P و محدود شدن سرور"
+    override val routingBlockQuic: String = "مسدودسازی QUIC (پورت 443 UDP)"
+    override val routingBlockQuicDesc: String = "اجبار مرورگر به اتصال پایدار TCP/TLS در شبکه‌های دارای اختلال UDP"
+    override val routingCustomRules: String = "قوانین دلخواه دامنه و آی‌پی"
+    override val routingAddRule: String = "قانون جدید"
+    override val routingRuleName: String = "عنوان قانون"
+    override val routingRuleTarget: String = "دامنه، آی‌پی یا رنج CIDR"
+    override val routingRuleTargetHint: String = "مثلاً example.com یا full:site.ir یا 192.168.1.0/24 یا geosite:telegram"
+    override val routingActionProxy: String = "از VPN"
+    override val routingActionDirect: String = "مستقیم"
+    override val routingActionBlock: String = "مسدود"
+    override val routingNoCustomRules: String = "هنوز قانون دلخواهی ثبت نشده. با «قانون جدید» سایت یا آی‌پی دلخواه را مدیریت کنید."
+    override val routingInvalidTarget: String = "یک دامنه، آی‌پی/CIDR یا تگ معتبر geosite/geoip وارد کنید"
+    override val backupSectionTitle: String = "پشتیبان‌گیری و بازیابی"
+    override val backupCardDesc: String = "ذخیره تمام سرورها، اشتراک‌ها، قوانین مسیریابی و تنظیمات برنامه در یک فایل JSON."
+    override val backupExportBtn: String = "ذخیره بکاپ"
+    override val backupImportBtn: String = "بازیابی بکاپ"
+    override val backupExportSuccess: String = "فایل پشتیبان با موفقیت ذخیره شد ✓"
+    override val backupImportSuccess: String = "اطلاعات با موفقیت بازیابی شد ✓"
+    override val backupImportFailed: String = "فایل پشتیبان معتبر نیست"
+    override val torBridgeManual: String = "دستی"
+    override val torManualBridgesTitle: String = "پل‌های دستی تور (Manual Bridges)"
+    override val torManualBridgesHint: String = "خطوط پل obfs4 / webtunnel / snowflake را اینجا وارد کنید (هر پل در یک خط)"
+    override val torManualBridgesSave: String = "ذخیره پل‌ها"
+    override val torManualBridgesClear: String = "پاک کردن"
+    override val torManualBridgesSaved: String = "پل‌های دستی ذخیره شدند ✓"
 }
 
 

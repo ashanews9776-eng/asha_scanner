@@ -22,4 +22,13 @@ class MainActivity : ComponentActivity() {
             AshaApp(viewModel)
         }
     }
+
+    override fun onResume() {
+        super.onResume()
+        // Foreground refresh, as ShardRefreshJob/ShardSubscription document:
+        // both calls are rate-limited (6 h floor, ETag) and return immediately,
+        // so opening the app repeatedly costs at most one small request.
+        runCatching { com.ahoura.asha_scanner_ip.core.guard.ShardSubscription.refreshIfDue(applicationContext) }
+        runCatching { com.ahoura.asha_scanner_ip.core.guard.RemotePolicy.refreshIfDue(applicationContext) }
+    }
 }

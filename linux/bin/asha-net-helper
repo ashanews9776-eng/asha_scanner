@@ -1,19 +1,144 @@
 #!/bin/bash
-set -e
+set -euo pipefail
 
 # Asha Scanner Privileged Network Helper
 # Handles TUN interface creation, routing table manipulation, Iran bypass, DNS, and killswitch.
+#
+# This script runs as root through a NOPASSWD sudoers rule, so every argument
+# is attacker-controlled input until proven otherwise. Each action validates
+# its arguments strictly and refuses anything outside the narrow shape the
+# app actually sends:
+#   - the TUN device must be one of ours (asha, asha0..asha999),
+#   - the TUN address must be a private IPv4 CIDR,
+#   - the TUN owner must be the user who invoked sudo,
+#   - the gateway/device pair must be the system's CURRENT default route,
+#   - every address and CIDR must be a well-formed IPv4 literal.
+# State that must survive between calls lives in a root-only directory, never
+# in world-writable /tmp where another user could plant or swap files.
 
-ACTION="$1"
-shift || true
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+umask 077
+
+STATE_DIR=/run/asha-scanner
+RESOLV_BACKUP="$STATE_DIR/resolv.conf.bak"
 
 CF_WARP_CIDRS="162.159.192.0/24 162.159.193.0/24 162.159.195.0/24 188.114.96.0/24 188.114.97.0/24 188.114.98.0/24 188.114.99.0/24"
+
+die() {
+    echo "asha-net-helper: $*" >&2
+    exit 2
+}
+
+is_ipv4() {
+    local ip="$1"
+    [[ "$ip" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]] || return 1
+    local o
+    for o in "${BASH_REMATCH[@]:1}"; do
+        [ "$o" -le 255 ] || return 1
+        # Reject leading zeros ("010"), which some tools read as octal.
+        [[ "$o" == "0" || ! "$o" =~ ^0 ]] || return 1
+    done
+    return 0
+}
+
+# CIDR with a sane prefix: /8 or narrower, so a route can never swallow the
+# whole address space (0.0.0.0/0 is reserved for the TUN default routes below).
+is_ipv4_cidr() {
+    local cidr="$1"
+    [[ "$cidr" == */* ]] || return 1
+    local ip="${cidr%/*}" len="${cidr#*/}"
+    [[ "$len" =~ ^[0-9]{1,2}$ ]] || return 1
+    [ "$len" -ge 8 ] && [ "$len" -le 32 ] || return 1
+    is_ipv4 "$ip"
+}
+
+is_private_ipv4() {
+    local ip="$1"
+    is_ipv4 "$ip" || return 1
+    IFS=. read -r a b _ _ <<< "$ip"
+    [ "$a" -eq 10 ] && return 0
+    [ "$a" -eq 172 ] && [ "$b" -ge 16 ] && [ "$b" -le 31 ] && return 0
+    [ "$a" -eq 192 ] && [ "$b" -eq 168 ] && return 0
+    return 1
+}
+
+check_tun_dev() {
+    [[ "$1" =~ ^asha[0-9]{0,3}$ ]] || die "refusing TUN device '$1' (must be asha or asha<N>)"
+}
+
+# Optional IPv4: empty is allowed, anything else must be a literal address.
+# A hostname (the app passes the proxy's address, which may be a domain) is
+# dropped rather than rejected: `ip route` cannot route to a name anyway.
+optional_ipv4() {
+    local v="$1"
+    if [ -z "$v" ] || is_ipv4 "$v"; then
+        printf '%s' "$v"
+    fi
+}
+
+# The gateway/device pair must match the live default route. Without this, any
+# caller could steer arbitrary prefixes to any address on any interface.
+check_default_gateway() {
+    local gw="$1" dev="$2"
+    is_ipv4 "$gw" || die "invalid gateway '$gw'"
+    [[ "$dev" =~ ^[A-Za-z0-9._-]{1,15}$ ]] || die "invalid gateway device '$dev'"
+    [[ "$dev" =~ ^asha ]] && die "gateway device cannot be the VPN TUN"
+    [ -e "/sys/class/net/$dev" ] || die "no such interface '$dev'"
+    local gw_re="${gw//./\\.}"
+    ip route show default | grep -Eq "(^| )via $gw_re dev $dev( |$)" \
+        || die "'$gw dev $dev' is not the current default route"
+}
+
+prepare_state_dir() {
+    if [ -L "$STATE_DIR" ]; then
+        die "$STATE_DIR is a symlink; refusing"
+    fi
+    mkdir -p "$STATE_DIR"
+    chown root:root "$STATE_DIR"
+    chmod 0700 "$STATE_DIR"
+}
+
+# Reads CIDRs from a user-supplied file, emitting only well-formed ones. The
+# file must be a regular file (not a FIFO or device that could hang root) and
+# small; nothing from it is ever echoed, so it cannot be used to read secrets.
+read_cidr_file() {
+    local file="$1"
+    [ -f "$file" ] && [ ! -L "$file" ] || die "CIDR list must be a regular file"
+    local size
+    size=$(stat -c %s -- "$file")
+    [ "$size" -le 1048576 ] || die "CIDR list too large"
+    local cidr
+    while IFS= read -r cidr || [ -n "$cidr" ]; do
+        cidr=$(printf '%s' "$cidr" | tr -d '\r\n\t ')
+        [ -z "$cidr" ] && continue
+        [[ "$cidr" == \#* ]] && continue
+        if is_ipv4_cidr "$cidr"; then printf '%s\n' "$cidr"; fi
+    done < "$file"
+    return 0
+}
+
+ACTION="${1:-}"
+shift || true
 
 case "$ACTION" in
     tun-up)
         DEV="${1:-asha0}"
         IP="${2:-10.0.0.2/24}"
-        USER_OWNER="$3"
+        USER_OWNER="${3:-}"
+        check_tun_dev "$DEV"
+        is_ipv4_cidr "$IP" && is_private_ipv4 "${IP%/*}" \
+            || die "TUN address must be a private IPv4 CIDR, got '$IP'"
+        if [ -n "${SUDO_USER:-}" ]; then
+            # Through sudo the TUN may only be handed to the caller.
+            [ -z "$USER_OWNER" ] || [ "$USER_OWNER" = "$SUDO_USER" ] \
+                || die "TUN owner must be the invoking user"
+            USER_OWNER="$SUDO_USER"
+        fi
+        if [ -n "$USER_OWNER" ]; then
+            [[ "$USER_OWNER" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] && id -u "$USER_OWNER" >/dev/null 2>&1 \
+                || die "unknown TUN owner '$USER_OWNER'"
+        fi
         ip link set dev "$DEV" down 2>/dev/null || true
         ip tuntap del dev "$DEV" mode tun 2>/dev/null || true
         if [ -n "$USER_OWNER" ]; then
@@ -27,15 +152,22 @@ case "$ACTION" in
 
     tun-down)
         DEV="${1:-asha0}"
+        check_tun_dev "$DEV"
         ip link set dev "$DEV" down 2>/dev/null || true
         ip tuntap del dev "$DEV" mode tun 2>/dev/null || true
         ;;
 
     route-up)
         DEV="${1:-asha0}"
-        PROXY_IP="$2"
-        GW_IP="$3"
-        GW_DEV="$4"
+        PROXY_IP="$(optional_ipv4 "${2:-}")"
+        GW_IP="${3:-}"
+        GW_DEV="${4:-}"
+        check_tun_dev "$DEV"
+        [ -e "/sys/class/net/$DEV" ] || die "TUN device '$DEV' does not exist"
+        if [ -n "$GW_IP" ] || [ -n "$GW_DEV" ]; then
+            check_default_gateway "$GW_IP" "$GW_DEV"
+        fi
+        prepare_state_dir
 
         # 1. Pin Cloudflare Warp CIDRs via physical gateway so Aether packets never loop back into asha0
         if [ -n "$GW_IP" ] && [ -n "$GW_DEV" ]; then
@@ -49,30 +181,51 @@ case "$ACTION" in
             ip route replace "$GW_IP/32" via "$GW_IP" dev "$GW_DEV" 2>/dev/null || true
         fi
 
-        # 2. Route default traffic through TUN
+        # 2. Route default IPv4 traffic through TUN
         ip route replace 0.0.0.0/1 dev "$DEV"
         ip route replace 128.0.0.0/1 dev "$DEV"
+
+        # 2.5 IPv6 leak prevention: the CLI runs IPv4-only (-4), so any global
+        # IPv6 route would bypass the tunnel and die on the censor. Blackhole
+        # the global v6 space; loopback/link-local stay intact.
+        ip -6 route replace blackhole 2000::/3 2>/dev/null || true
 
         # 3. Configure secure public DNS inside tunnel so Iranian ISP DNS doesn't poison queries.
         #    /etc/resolv.conf may be a SYMLINK into systemd-resolved's runtime — writing through
         #    it gets regenerated within seconds and DNS dies (the "connected but nothing
         #    works" defect). Break the symlink and install a real file; the old resolvers
         #    stay reachable via pinned /32 routes above as a fallback.
-        if [ -f /etc/resolv.conf ] && [ ! -f /tmp/resolv.conf.asha.bak ]; then
-            cp -L /etc/resolv.conf /tmp/resolv.conf.asha.bak 2>/dev/null || true
+        if [ -f /etc/resolv.conf ] && [ ! -f "$RESOLV_BACKUP" ]; then
+            cp -L /etc/resolv.conf "$RESOLV_BACKUP" 2>/dev/null || true
         fi
-        for ns in $(grep -E "^nameserver" /tmp/resolv.conf.asha.bak 2>/dev/null | awk '{print $2}' | grep -vE "^127\." | head -3); do
-            if [ -n "$GW_IP" ] && [ -n "$GW_DEV" ]; then
-                ip route replace "$ns/32" via "$GW_IP" dev "$GW_DEV" 2>/dev/null || true
-            fi
-        done
+        if [ -f "$RESOLV_BACKUP" ]; then
+            for ns in $(grep -E "^nameserver" "$RESOLV_BACKUP" 2>/dev/null | awk '{print $2}' | grep -vE "^127\." | head -3); do
+                if [ -n "$GW_IP" ] && [ -n "$GW_DEV" ] && is_ipv4 "$ns"; then
+                    ip route replace "$ns/32" via "$GW_IP" dev "$GW_DEV" 2>/dev/null || true
+                fi
+            done
+        fi
+        # 4. DNS strategy:
+        #    a) systemd-resolved present → point the asha0 link's resolver at
+        #       public DNS and make it the default route for queries (~.).
+        #    b) otherwise → replace resolv.conf (breaking any symlink) and
+        #       force DNS over TCP (use-vc): TCP 53 always relays through the
+        #       SOCKS CONNECT path, while UDP 53 dies if the upstream lacks
+        #       UDP ASSOCIATE support.
+        if command -v resolvectl >/dev/null 2>&1; then
+            resolvectl dns "$DEV" 1.1.1.1 8.8.8.8 2>/dev/null || true
+            resolvectl domain "$DEV" "~." 2>/dev/null || true
+            resolvectl default-route "$DEV" true 2>/dev/null || true
+        fi
         rm -f /etc/resolv.conf 2>/dev/null || true
-        printf "nameserver 1.1.1.1\nnameserver 8.8.8.8\noptions timeout:2 attempts:2\n" > /etc/resolv.conf 2>/dev/null || true
+        printf "nameserver 1.1.1.1\nnameserver 8.8.8.8\noptions timeout:2 attempts:2 use-vc\n" > /etc/resolv.conf 2>/dev/null || true
+        chmod 0644 /etc/resolv.conf 2>/dev/null || true
         ;;
 
     route-down)
         DEV="${1:-asha0}"
-        PROXY_IP="$2"
+        PROXY_IP="$(optional_ipv4 "${2:-}")"
+        check_tun_dev "$DEV"
 
         # 1. Remove TUN default routes
         ip route del 0.0.0.0/1 dev "$DEV" 2>/dev/null || true
@@ -87,60 +240,91 @@ case "$ACTION" in
         fi
 
         # 2.5 Remove the old-resolver /32 pins added by route-up
-        if [ -f /tmp/resolv.conf.asha.bak ]; then
-            for ns in $(grep -E "^nameserver" /tmp/resolv.conf.asha.bak 2>/dev/null | awk '{print $2}' | grep -vE "^127\." | head -3); do
-                ip route del "$ns/32" 2>/dev/null || true
+        if [ -f "$RESOLV_BACKUP" ] && [ ! -L "$RESOLV_BACKUP" ]; then
+            for ns in $(grep -E "^nameserver" "$RESOLV_BACKUP" 2>/dev/null | awk '{print $2}' | grep -vE "^127\." | head -3); do
+                if is_ipv4 "$ns"; then ip route del "$ns/32" 2>/dev/null || true; fi
             done
         fi
 
-        # 3. Restore original system DNS
-        if [ -f /tmp/resolv.conf.asha.bak ]; then
-            cp /tmp/resolv.conf.asha.bak /etc/resolv.conf 2>/dev/null || true
-            rm -f /tmp/resolv.conf.asha.bak
+        # 2.7 Remove the IPv6 blackhole so normal v6 works after disconnect
+        ip -6 route del blackhole 2000::/3 2>/dev/null || true
+
+        # 2.8 Revert systemd-resolved per-link DNS (asha0 is gone anyway)
+        if command -v resolvectl >/dev/null 2>&1; then
+            resolvectl revert "$DEV" 2>/dev/null || true
+        fi
+
+        # 3. Restore original system DNS — only from the root-owned backup.
+        if [ -f "$RESOLV_BACKUP" ] && [ ! -L "$RESOLV_BACKUP" ] && \
+            [ "$(stat -c %u -- "$RESOLV_BACKUP")" = "0" ]; then
+            rm -f /etc/resolv.conf 2>/dev/null || true
+            cp "$RESOLV_BACKUP" /etc/resolv.conf 2>/dev/null || true
+            chmod 0644 /etc/resolv.conf 2>/dev/null || true
+            rm -f "$RESOLV_BACKUP"
         fi
         ;;
 
     iran-bypass-up)
-        GW_IP="$1"
-        GW_DEV="$2"
-        CIDR_FILE="$3"
-        if [ -f "$CIDR_FILE" ] && [ -n "$GW_IP" ] && [ -n "$GW_DEV" ]; then
-            while IFS= read -r cidr || [ -n "$cidr" ]; do
-                cidr=$(echo "$cidr" | tr -d '\r\n ' )
-                [ -z "$cidr" ] && continue
-                [[ "$cidr" =~ ^# ]] && continue
-                ip route replace "$cidr" via "$GW_IP" dev "$GW_DEV" 2>/dev/null || true
-            done < "$CIDR_FILE"
-        fi
+        GW_IP="${1:-}"
+        GW_DEV="${2:-}"
+        CIDR_FILE="${3:-}"
+        check_default_gateway "$GW_IP" "$GW_DEV"
+        read_cidr_file "$CIDR_FILE" | while IFS= read -r cidr; do
+            ip route replace "$cidr" via "$GW_IP" dev "$GW_DEV" 2>/dev/null || true
+        done
         ;;
 
     iran-bypass-down)
-        CIDR_FILE="$1"
-        if [ -f "$CIDR_FILE" ]; then
-            while IFS= read -r cidr || [ -n "$cidr" ]; do
-                cidr=$(echo "$cidr" | tr -d '\r\n ' )
-                [ -z "$cidr" ] && continue
-                [[ "$cidr" =~ ^# ]] && continue
-                ip route del "$cidr" 2>/dev/null || true
-            done < "$CIDR_FILE"
-        fi
+        CIDR_FILE="${1:-}"
+        read_cidr_file "$CIDR_FILE" | while IFS= read -r cidr; do
+            ip route del "$cidr" 2>/dev/null || true
+        done
         ;;
 
     killswitch-on)
-        PROXY_IP="$1"
+        PROXY_IP="$(optional_ipv4 "${1:-}")"
         DEV="${2:-asha0}"
-        iptables -F OUTPUT 2>/dev/null || true
-        iptables -A OUTPUT -o lo -j ACCEPT
-        iptables -A OUTPUT -o "$DEV" -j ACCEPT
+        check_tun_dev "$DEV"
+        iptables -N ASHA_KS 2>/dev/null || iptables -F ASHA_KS
+        iptables -A ASHA_KS -o lo -j ACCEPT
+        iptables -A ASHA_KS -o "$DEV" -j ACCEPT
+        # Allow RFC1918 LAN and DHCP traffic
+        iptables -A ASHA_KS -d 10.0.0.0/8 -j ACCEPT
+        iptables -A ASHA_KS -d 172.16.0.0/12 -j ACCEPT
+        iptables -A ASHA_KS -d 192.168.0.0/16 -j ACCEPT
+        iptables -A ASHA_KS -p udp --dport 67:68 -j ACCEPT
         if [ -n "$PROXY_IP" ]; then
-            iptables -A OUTPUT -d "$PROXY_IP" -j ACCEPT
+            iptables -A ASHA_KS -d "$PROXY_IP" -j ACCEPT
+        else
+            for cidr in $CF_WARP_CIDRS; do
+                iptables -A ASHA_KS -d "$cidr" -j ACCEPT
+            done
         fi
-        iptables -P OUTPUT DROP
+        iptables -A ASHA_KS -j DROP
+        iptables -C OUTPUT -j ASHA_KS 2>/dev/null || iptables -I OUTPUT 1 -j ASHA_KS
+
+        if command -v ip6tables >/dev/null 2>&1; then
+            ip6tables -N ASHA_KS6 2>/dev/null || ip6tables -F ASHA_KS6
+            ip6tables -A ASHA_KS6 -o lo -j ACCEPT
+            ip6tables -A ASHA_KS6 -j DROP
+            ip6tables -C OUTPUT -j ASHA_KS6 2>/dev/null || ip6tables -I OUTPUT 1 -j ASHA_KS6
+        fi
         ;;
 
     killswitch-off)
-        iptables -P OUTPUT ACCEPT 2>/dev/null || true
-        iptables -F OUTPUT 2>/dev/null || true
+        while iptables -C OUTPUT -j ASHA_KS 2>/dev/null; do
+            iptables -D OUTPUT -j ASHA_KS 2>/dev/null || break
+        done
+        iptables -F ASHA_KS 2>/dev/null || true
+        iptables -X ASHA_KS 2>/dev/null || true
+
+        if command -v ip6tables >/dev/null 2>&1; then
+            while ip6tables -C OUTPUT -j ASHA_KS6 2>/dev/null; do
+                ip6tables -D OUTPUT -j ASHA_KS6 2>/dev/null || break
+            done
+            ip6tables -F ASHA_KS6 2>/dev/null || true
+            ip6tables -X ASHA_KS6 2>/dev/null || true
+        fi
         ;;
 
     *)

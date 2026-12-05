@@ -25,12 +25,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Route
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -46,11 +50,30 @@ import com.ahoura.asha_scanner_ip.ui.i18n.LocalStrings
 import com.ahoura.asha_scanner_ip.ui.theme.Accent
 import com.ahoura.asha_scanner_ip.ui.theme.BlueC
 import com.ahoura.asha_scanner_ip.ui.theme.BorderC
+import com.ahoura.asha_scanner_ip.ui.theme.SurfaceAltC
 import com.ahoura.asha_scanner_ip.ui.theme.SurfaceC
 import com.ahoura.asha_scanner_ip.ui.theme.TextMutedC
 import com.ahoura.asha_scanner_ip.ui.theme.TextPrimaryC
 import com.ahoura.asha_scanner_ip.ui.theme.TextSecondaryC
 import com.ahoura.asha_scanner_ip.ui.theme.Vazirmatn
+
+private fun extractCountryCode(exitLocation: String): String {
+    val upper = exitLocation.uppercase()
+    return when {
+        upper.contains("GERMANY") || upper.contains("DE") || exitLocation.contains("🇩🇪") -> "DE"
+        upper.contains("FINLAND") || upper.contains("FI") || exitLocation.contains("🇫🇮") -> "FI"
+        upper.contains("NETHERLANDS") || upper.contains("NL") || exitLocation.contains("🇳🇱") -> "NL"
+        upper.contains("UNITED STATES") || upper.contains("US") || exitLocation.contains("🇺🇸") -> "US"
+        upper.contains("UNITED KINGDOM") || upper.contains("GB") || exitLocation.contains("🇬🇧") -> "GB"
+        upper.contains("TURKEY") || upper.contains("TR") || exitLocation.contains("🇹🇷") -> "TR"
+        upper.contains("FRANCE") || upper.contains("FR") || exitLocation.contains("🇫🇷") -> "FR"
+        upper.contains("SWEDEN") || upper.contains("SE") || exitLocation.contains("🇸🇪") -> "SE"
+        upper.contains("SINGAPORE") || upper.contains("SG") || exitLocation.contains("🇸🇬") -> "SG"
+        upper.contains("JAPAN") || upper.contains("JP") || exitLocation.contains("🇯🇵") -> "JP"
+        upper.contains("CANADA") || upper.contains("CA") || exitLocation.contains("🇨🇦") -> "CA"
+        else -> "DE"
+    }
+}
 
 /**
  * CyberTrafficHopHud displays the visual telemetry hop-path of encrypted traffic:
@@ -60,7 +83,7 @@ import com.ahoura.asha_scanner_ip.ui.theme.Vazirmatn
 fun CyberTrafficHopHud(
     isConnected: Boolean,
     carrierName: String,
-    exitLocation: String = "🇩🇪 Germany",
+    exitLocation: String = "—",
     onClick: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -89,6 +112,7 @@ private fun IdleTrafficHopHud(
     modifier: Modifier = Modifier,
 ) {
     val s = LocalStrings.current
+    var showMap by remember { mutableStateOf(false) }
 
     Box(
         modifier = modifier
@@ -96,7 +120,6 @@ private fun IdleTrafficHopHud(
             .clip(RoundedCornerShape(10.dp))
             .background(SurfaceC)
             .border(0.5.dp, BorderC, RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick)
             .padding(12.dp)
     ) {
         Column {
@@ -105,7 +128,10 @@ private fun IdleTrafficHopHud(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.clickable(onClick = onClick)
+                ) {
                     Box(
                         Modifier
                             .size(6.dp)
@@ -121,55 +147,105 @@ private fun IdleTrafficHopHud(
                         fontWeight = FontWeight.SemiBold
                     )
                 }
-                Text(
-                    text = s.tapForInspection,
-                    color = TextMutedC,
-                    fontFamily = Vazirmatn,
-                    fontSize = 9.sp
-                )
+
+                // View Switcher (Hops vs Map)
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(SurfaceAltC)
+                        .border(0.5.dp, BorderC, RoundedCornerShape(6.dp))
+                        .padding(2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(if (!showMap) Accent.copy(alpha = 0.2f) else Color.Transparent)
+                            .clickable { showMap = false }
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = "Hops",
+                            color = if (!showMap) Accent else TextMutedC,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(if (showMap) BlueC.copy(alpha = 0.2f) else Color.Transparent)
+                            .clickable { showMap = true }
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = "Map",
+                            color = if (showMap) BlueC else TextMutedC,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
             }
 
             Spacer(Modifier.height(10.dp))
 
-            // Static 4 Hop Nodes with zero continuous animation
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                HopNode(
-                    icon = Icons.Filled.Smartphone,
-                    label = carrierName.take(12),
-                    tint = TextSecondaryC,
-                    active = false
+            if (showMap) {
+                val exitCode = extractCountryCode(exitLocation)
+                CyberWorldMap(
+                    originCode = "IR",
+                    exitCode = exitCode,
+                    originLabel = "IR (Device)",
+                    exitLabel = exitLocation.take(16),
+                    edgeColo = "CF Edge",
+                    interactive = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(150.dp)
                 )
+            } else {
+                // Static 4 Hop Nodes with zero continuous animation
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onClick),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    HopNode(
+                        icon = Icons.Filled.Smartphone,
+                        label = carrierName.take(12),
+                        tint = TextSecondaryC,
+                        active = false
+                    )
 
-                HopConnector(progress = -1f)
+                    HopConnector(progress = -1f)
 
-                HopNode(
-                    icon = Icons.Filled.Security,
-                    label = "PoW Shield",
-                    tint = TextSecondaryC,
-                    active = false
-                )
+                    HopNode(
+                        icon = Icons.Filled.Security,
+                        label = "PoW Shield",
+                        tint = TextSecondaryC,
+                        active = false
+                    )
 
-                HopConnector(progress = -1f)
+                    HopConnector(progress = -1f)
 
-                HopNode(
-                    icon = Icons.Filled.Cloud,
-                    label = "CF Edge",
-                    tint = TextSecondaryC,
-                    active = false
-                )
+                    HopNode(
+                        icon = Icons.Filled.Cloud,
+                        label = "CF Edge",
+                        tint = TextSecondaryC,
+                        active = false
+                    )
 
-                HopConnector(progress = -1f)
+                    HopConnector(progress = -1f)
 
-                HopNode(
-                    icon = Icons.Filled.Public,
-                    label = exitLocation.take(12),
-                    tint = TextSecondaryC,
-                    active = false
-                )
+                    HopNode(
+                        icon = Icons.Filled.Public,
+                        label = exitLocation.take(12),
+                        tint = TextSecondaryC,
+                        active = false
+                    )
+                }
             }
         }
     }
@@ -183,6 +259,7 @@ private fun ActiveTrafficHopHud(
     modifier: Modifier = Modifier,
 ) {
     val s = LocalStrings.current
+    var showMap by remember { mutableStateOf(false) }
 
     val transition = rememberInfiniteTransition(label = "hop_laser")
     val laserProgress by transition.animateFloat(
@@ -201,7 +278,6 @@ private fun ActiveTrafficHopHud(
             .clip(RoundedCornerShape(10.dp))
             .background(SurfaceC)
             .border(0.5.dp, Accent.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick)
             .padding(12.dp)
     ) {
         Column {
@@ -211,7 +287,10 @@ private fun ActiveTrafficHopHud(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.clickable(onClick = onClick)
+                ) {
                     Box(
                         Modifier
                             .size(6.dp)
@@ -227,55 +306,105 @@ private fun ActiveTrafficHopHud(
                         fontWeight = FontWeight.SemiBold
                     )
                 }
-                Text(
-                    text = s.tapForInspection,
-                    color = TextMutedC,
-                    fontFamily = Vazirmatn,
-                    fontSize = 9.sp
-                )
+
+                // View Switcher (Hops vs Map)
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(SurfaceAltC)
+                        .border(0.5.dp, BorderC, RoundedCornerShape(6.dp))
+                        .padding(2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(if (!showMap) Accent.copy(alpha = 0.2f) else Color.Transparent)
+                            .clickable { showMap = false }
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = "Hops",
+                            color = if (!showMap) Accent else TextMutedC,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(if (showMap) BlueC.copy(alpha = 0.2f) else Color.Transparent)
+                            .clickable { showMap = true }
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = "Map",
+                            color = if (showMap) BlueC else TextMutedC,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
             }
 
             Spacer(Modifier.height(10.dp))
 
-            // 4 Hop Nodes with animated laser connectors
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                HopNode(
-                    icon = Icons.Filled.Smartphone,
-                    label = carrierName.take(12),
-                    tint = Accent,
-                    active = true
+            if (showMap) {
+                val exitCode = extractCountryCode(exitLocation)
+                CyberWorldMap(
+                    originCode = "IR",
+                    exitCode = exitCode,
+                    originLabel = "IR (Device)",
+                    exitLabel = exitLocation.take(16),
+                    edgeColo = "CF Edge",
+                    interactive = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(150.dp)
                 )
+            } else {
+                // 4 Hop Nodes with animated laser connectors
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onClick),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    HopNode(
+                        icon = Icons.Filled.Smartphone,
+                        label = carrierName.take(12),
+                        tint = Accent,
+                        active = true
+                    )
 
-                HopConnector(progress = laserProgress)
+                    HopConnector(progress = laserProgress)
 
-                HopNode(
-                    icon = Icons.Filled.Security,
-                    label = "PoW Shield",
-                    tint = Accent,
-                    active = true
-                )
+                    HopNode(
+                        icon = Icons.Filled.Security,
+                        label = "PoW Shield",
+                        tint = Accent,
+                        active = true
+                    )
 
-                HopConnector(progress = (laserProgress + 0.33f) % 1f)
+                    HopConnector(progress = (laserProgress + 0.33f) % 1f)
 
-                HopNode(
-                    icon = Icons.Filled.Cloud,
-                    label = "CF Edge",
-                    tint = BlueC,
-                    active = true
-                )
+                    HopNode(
+                        icon = Icons.Filled.Cloud,
+                        label = "CF Edge",
+                        tint = BlueC,
+                        active = true
+                    )
 
-                HopConnector(progress = (laserProgress + 0.66f) % 1f)
+                    HopConnector(progress = (laserProgress + 0.66f) % 1f)
 
-                HopNode(
-                    icon = Icons.Filled.Public,
-                    label = exitLocation.take(12),
-                    tint = Accent,
-                    active = true
-                )
+                    HopNode(
+                        icon = Icons.Filled.Public,
+                        label = exitLocation.take(12),
+                        tint = Accent,
+                        active = true
+                    )
+                }
             }
         }
     }

@@ -24,11 +24,11 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Set up JDK 17
+      - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
           distribution: 'zulu'
-          java-version: '17'
+          java-version: '21'
           cache: 'gradle'
 
       - name: Decode Keystore
@@ -57,10 +57,14 @@ jobs:
       - name: Rename APK
         run: |
           cd app/build/outputs/apk/release
-          cp app-arm64-v8a-release.apk asha_scanner_arm64-v8a.apk 2>/dev/null || cp app-arm64-v8a-release-unsigned.apk asha_scanner_arm64-v8a.apk || true
-          cp app-armeabi-v7a-release.apk asha_scanner_armeabi-v7a.apk 2>/dev/null || cp app-armeabi-v7a-release-unsigned.apk asha_scanner_armeabi-v7a.apk || true
-          cp app-universal-release.apk asha_scanner_universal.apk 2>/dev/null || cp app-universal-release-unsigned.apk asha_scanner_universal.apk || true
-          cp asha_scanner_arm64-v8a.apk asha_scanner.apk || true
+          if [ ! -f app-arm64-v8a-release.apk ] || [ ! -f app-universal-release.apk ]; then
+            echo "Error: Signed release APKs not found. Build failed or signing configuration is missing."
+            exit 1
+          fi
+          cp app-arm64-v8a-release.apk asha_scanner_arm64-v8a.apk
+          cp app-armeabi-v7a-release.apk asha_scanner_armeabi-v7a.apk
+          cp app-universal-release.apk asha_scanner_universal.apk
+          cp asha_scanner_arm64-v8a.apk asha_scanner.apk
 
       - name: Create Release and Upload APK
         uses: softprops/action-gh-release@v2

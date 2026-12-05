@@ -62,6 +62,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
     private val settings = SettingsStore(app)
     private val subServer = SubServer()
     val configStore = com.ahoura.asha_scanner_ip.core.config.ConfigStore(app)
+    val routingStore = com.ahoura.asha_scanner_ip.data.RoutingStore(app)
 
     private val _state = MutableStateFlow(UiState())
     val state: StateFlow<UiState> = _state.asStateFlow()
@@ -69,11 +70,41 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
     val language: StateFlow<Lang> = settings.language
         .stateIn(viewModelScope, SharingStarted.Eagerly, Lang.EN)
 
+    val fontScale: StateFlow<com.ahoura.asha_scanner_ip.core.model.FontScaleOption> = settings.fontScale
+        .stateIn(viewModelScope, SharingStarted.Eagerly, com.ahoura.asha_scanner_ip.core.model.FontScaleOption.NORMAL)
+
+    val appTheme: StateFlow<com.ahoura.asha_scanner_ip.core.model.AppTheme> = settings.appTheme
+        .stateIn(viewModelScope, SharingStarted.Eagerly, com.ahoura.asha_scanner_ip.core.model.AppTheme.CYBER_NEON)
+
     val vpnStats: StateFlow<com.ahoura.asha_scanner_ip.core.vpn.VpnStats> = com.ahoura.asha_scanner_ip.core.vpn.VpnManager.stats
     val savedProfiles: StateFlow<List<com.ahoura.asha_scanner_ip.core.vpn.VpnProfile>> = configStore.profiles
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val activeProfile: StateFlow<com.ahoura.asha_scanner_ip.core.vpn.VpnProfile?> = configStore.activeProfile
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+    val subscriptions: StateFlow<List<com.ahoura.asha_scanner_ip.core.vpn.Subscription>> = configStore.subscriptions
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    val routingConfig: StateFlow<com.ahoura.asha_scanner_ip.core.model.RoutingConfig> = routingStore.routingConfig
+        .stateIn(viewModelScope, SharingStarted.Eagerly, com.ahoura.asha_scanner_ip.core.model.RoutingConfig())
+
+    private val _isRefreshingSubs = MutableStateFlow(false)
+    val isRefreshingSubs: StateFlow<Boolean> = _isRefreshingSubs.asStateFlow()
+
+    private val _subStatusMessage = MutableStateFlow<String?>(null)
+    val subStatusMessage: StateFlow<String?> = _subStatusMessage.asStateFlow()
+
+    private val _isTestingAllProfiles = MutableStateFlow(false)
+    val isTestingAllProfiles: StateFlow<Boolean> = _isTestingAllProfiles.asStateFlow()
+
+    private val _autoSelectMessage = MutableStateFlow<String?>(null)
+    val autoSelectMessage: StateFlow<String?> = _autoSelectMessage.asStateFlow()
+
+    private val _torManualBridges = MutableStateFlow(
+        com.ahoura.asha_scanner_ip.core.guard.TorManualBridges.raw(app)
+    )
+    val torManualBridges: StateFlow<String> = _torManualBridges.asStateFlow()
+
+    private val _torManualBridgeError = MutableStateFlow<String?>(null)
+    val torManualBridgeError: StateFlow<String?> = _torManualBridgeError.asStateFlow()
 
     private val _warpKeysStatus = MutableStateFlow<List<com.ahoura.asha_scanner_ip.core.aether.AetherKeyInfo>>(emptyList())
     val warpKeysStatus: StateFlow<List<com.ahoura.asha_scanner_ip.core.aether.AetherKeyInfo>> = _warpKeysStatus.asStateFlow()
@@ -89,6 +120,24 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
 
     val vpnDnsIp: StateFlow<String> = settings.vpnDnsIp
         .stateIn(viewModelScope, SharingStarted.Eagerly, "1.1.1.1")
+
+    // ── SNI Spoofing & CDN IP Camouflage (Ported and enhanced from Soldier-Client) ──
+    // Backed by immediate MutableStateFlows hydrated from DataStore so typing
+    // in text fields never experiences cursor jumps or dropped keystrokes.
+    private val _sniSpoofEnabled = MutableStateFlow(false)
+    val sniSpoofEnabled: StateFlow<Boolean> = _sniSpoofEnabled.asStateFlow()
+
+    private val _sniSpoofDomain = MutableStateFlow("speed.cloudflare.com")
+    val sniSpoofDomain: StateFlow<String> = _sniSpoofDomain.asStateFlow()
+
+    private val _sniSpoofOverrideIp = MutableStateFlow("")
+    val sniSpoofOverrideIp: StateFlow<String> = _sniSpoofOverrideIp.asStateFlow()
+
+    private val _domainResolveResult = MutableStateFlow<com.ahoura.asha_scanner_ip.core.net.DomainResolveResult?>(null)
+    val domainResolveResult: StateFlow<com.ahoura.asha_scanner_ip.core.net.DomainResolveResult?> = _domainResolveResult.asStateFlow()
+
+    private val _isResolvingDomain = MutableStateFlow(false)
+    val isResolvingDomain: StateFlow<Boolean> = _isResolvingDomain.asStateFlow()
 
     // ---- Asha Guard Transports & Settings State ----
 
@@ -291,22 +340,12 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
         getPrefString("manual_endpoint", "")
     )
 
-    // Cloudflare Zero Trust states
-    val zeroTrustTeam = MutableStateFlow(
-        SecureStore.getSecret(getApplication(), "zero_trust_team")
-    )
-    val zeroTrustEmail = MutableStateFlow(
-        SecureStore.getSecret(getApplication(), "zero_trust_email")
-    )
-    val zeroTrustToken = MutableStateFlow(
-        SecureStore.getSecret(getApplication(), "zero_trust_token")
-    )
-    val zeroTrustClientId = MutableStateFlow(
-        SecureStore.getSecret(getApplication(), "zero_trust_client_id")
-    )
-    val zeroTrustClientSecret = MutableStateFlow(
-        SecureStore.getSecret(getApplication(), "zero_trust_client_secret")
-    )
+    // Cloudflare Zero Trust states (loaded asynchronously off main thread)
+    val zeroTrustTeam = MutableStateFlow("")
+    val zeroTrustEmail = MutableStateFlow("")
+    val zeroTrustToken = MutableStateFlow("")
+    val zeroTrustClientId = MutableStateFlow("")
+    val zeroTrustClientSecret = MutableStateFlow("")
     val zeroTrustGateway = MutableStateFlow(
         getPrefBool("zero_trust_gateway", false)
     )
@@ -423,6 +462,10 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
         port: Int = 443,
         transport: String = "wireguard"
     ) {
+        // Only WARP gateway addresses mean anything to the WARP cores; storing a
+        // CDN edge as the manual endpoint was a silent no-op that also lingered
+        // in settings. The UI only offers this for WARP addresses.
+        if (!com.ahoura.asha_scanner_ip.core.guard.CoreConfig.isWarpEndpoint(cleanIp)) return
         viewModelScope.launch {
             val formatted = com.ahoura.asha_scanner_ip.core.guard.CoreConfig.formatPeerForProtocol(cleanIp, transport)
                 ?: if (cleanIp.contains(":")) cleanIp else "$cleanIp:$port"
@@ -444,10 +487,17 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
         COMPLETED,
     }
 
+    enum class DnsSortMode {
+        LATENCY,
+        NAME,
+        STATUS,
+    }
+
     data class DnsUiState(
         val resolvers: List<DnsProbe.ResolverDef> = emptyList(),
         val results: Map<String, DnsProbe.ProbeResult> = emptyMap(),
         val status: DnsScanStatus = DnsScanStatus.IDLE,
+        val sortMode: DnsSortMode = DnsSortMode.LATENCY,
         val workerCount: Int = 8,
         val selectedCategory: DnsProbe.ResolverCategory? = null,
         val targetDomain: String = "digikala.com",
@@ -468,12 +518,86 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
 
         val filteredResolvers: List<DnsProbe.ResolverDef>
             get() {
-                val byCategory = if (selectedCategory == null) resolvers else resolvers.filter { it.category == selectedCategory }
-                if (searchQuery.isBlank()) return byCategory
-                val q = searchQuery.trim().lowercase()
-                return byCategory.filter { it.name.lowercase().contains(q) || it.ip.contains(q) }
+                val byCategory = when (selectedCategory) {
+                    null -> resolvers
+                    DnsProbe.ResolverCategory.SECURE_DOH -> resolvers.filter { it.dohUrl != null || it.category == DnsProbe.ResolverCategory.SECURE_DOH }
+                    else -> resolvers.filter { it.category == selectedCategory }
+                }
+                val filtered = if (searchQuery.isBlank()) byCategory else {
+                    val q = searchQuery.trim().lowercase()
+                    byCategory.filter {
+                        it.name.lowercase().contains(q) ||
+                            it.ip.contains(q) ||
+                            it.secondaryIp?.contains(q) == true ||
+                            it.description?.lowercase()?.contains(q) == true
+                    }
+                }
+                return when (sortMode) {
+                    DnsSortMode.NAME -> filtered.sortedBy { it.name.lowercase() }
+                    DnsSortMode.LATENCY -> filtered.sortedWith(
+                        compareBy<DnsProbe.ResolverDef> { r -> results[r.ip]?.latencyMs ?: Long.MAX_VALUE }
+                            .thenBy { r -> r.name }
+                    )
+                    DnsSortMode.STATUS -> filtered.sortedWith(
+                        compareByDescending<DnsProbe.ResolverDef> { r -> results[r.ip]?.latencyMs != null }
+                            .thenBy { r -> results[r.ip]?.latencyMs ?: Long.MAX_VALUE }
+                            .thenBy { r -> r.name }
+                    )
+                }
             }
     }
+
+    enum class HunterScopeMode {
+        CURATED_RESOLVERS,
+        IRANIAN_ISPS,
+        CUSTOM_CIDR,
+    }
+
+    enum class HunterFilterMode {
+        ALL,
+        CLEAN_ONLY,
+        SECURE_ONLY,
+        POISONED_ONLY,
+    }
+
+    data class DnsHunterUiState(
+        val isRunning: Boolean = false,
+        val target: com.ahoura.asha_scanner_ip.core.dns.DnsHunter.Target = com.ahoura.asha_scanner_ip.core.dns.DnsHunter.Target.TWITTER,
+        val customDomain: String = "",
+        val scopeMode: HunterScopeMode = HunterScopeMode.CURATED_RESOLVERS,
+        val selectedIspNames: Set<String> = com.ahoura.asha_scanner_ip.core.dns.DnsHunterRanges.allProviders.take(4).map { it.name }.toSet(),
+        val customCidrText: String = "",
+        val results: List<com.ahoura.asha_scanner_ip.core.dns.DnsHunter.HunterResult> = emptyList(),
+        val scannedCount: Int = 0,
+        val totalCount: Int = 0,
+        val cleanCount: Int = 0,
+        val poisonedCount: Int = 0,
+        val secureCount: Int = 0,
+        val filterMode: HunterFilterMode = HunterFilterMode.ALL,
+    ) {
+        val fraction: Float
+            get() = if (totalCount > 0) (scannedCount.toFloat() / totalCount.toFloat()).coerceIn(0f, 1f) else 0f
+
+        val filteredResults: List<com.ahoura.asha_scanner_ip.core.dns.DnsHunter.HunterResult>
+            get() {
+                val list = when (filterMode) {
+                    HunterFilterMode.ALL -> results
+                    HunterFilterMode.CLEAN_ONLY -> results.filter { it.isClean }
+                    HunterFilterMode.SECURE_ONLY -> results.filter { it.supportsSecureDns }
+                    HunterFilterMode.POISONED_ONLY -> results.filter { it.isPoisoned }
+                }
+                return list.sortedWith(
+                    compareByDescending<com.ahoura.asha_scanner_ip.core.dns.DnsHunter.HunterResult> { it.isClean }
+                        .thenByDescending { it.supportsSecureDns }
+                        .thenBy { it.latencyMs ?: Long.MAX_VALUE }
+                )
+            }
+    }
+
+    private val _dnsHunterState = MutableStateFlow(DnsHunterUiState())
+    val dnsHunterState: StateFlow<DnsHunterUiState> = _dnsHunterState.asStateFlow()
+
+    private var hunterJob: Job? = null
 
     private val _dnsState = MutableStateFlow(DnsUiState())
     val dnsState: StateFlow<DnsUiState> = _dnsState.asStateFlow()
@@ -496,7 +620,8 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
         if (dnsResolversLoaded) return
         dnsResolversLoaded = true
         viewModelScope.launch(Dispatchers.IO) {
-            val curated = readAssetLines("dns_resolvers.txt").mapNotNull { DnsProbe.parseResolverLine(it) }
+            val curatedFromAsset = readAssetLines("dns_resolvers.txt").mapNotNull { DnsProbe.parseResolverLine(it) }
+            val curated = (com.ahoura.asha_scanner_ip.core.dns.DnsDatabase.defaultProviders + curatedFromAsset).distinctBy { it.ip }
             val savedCustomText = settings.customDnsResolvers.first()
             val custom = savedCustomText.lines().mapNotNull { DnsProbe.parseResolverLine(it) }.map {
                 it.copy(category = DnsProbe.ResolverCategory.CUSTOM)
@@ -598,7 +723,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
             }
 
             try {
-                if (nativeEligible && profile != null) {
+                if (nativeEligible) {
                     runNativeScan(profile, resolversToProbe.map { it.ip })
                 } else {
                     DnsProbe.probeAll(
@@ -617,11 +742,12 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
                         }
                     }
                 }
-                persistScanResults()
+                if (nativeEligible) persistScanResults(completedFullRun = !resume)
                 _dnsState.update { it.copy(status = DnsScanStatus.COMPLETED) }
-            } catch (_: CancellationException) {
-                persistScanResults()
+            } catch (e: CancellationException) {
+                if (nativeEligible) persistScanResults(completedFullRun = false)
                 _dnsState.update { it.copy(status = DnsScanStatus.PAUSED) }
+                throw e
             }
         }
     }
@@ -691,11 +817,20 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Persists the native-scan valid set for resume across restarts. */
-    private fun persistScanResults() {
+    /**
+     * Persists the resolvers the NATIVE scan proved can carry the DNS tunnel.
+     *
+     * Only those: on the next launch every stored IP is restored as
+     * `nativeValid = true`, so saving plain UDP-probe successes here (as this
+     * used to) promoted "answered an A query" to "carries the tunnel" after a
+     * restart. A completed full run is saved even when it found nothing, so a
+     * fresh scan replaces stale results instead of leaving them in place.
+     */
+    private fun persistScanResults(completedFullRun: Boolean) {
         val validIps = _dnsState.value.results
-            .filter { it.value.nativeValid || it.value.latencyMs != null }
+            .filter { it.value.nativeValid }
             .keys
-        if (validIps.isEmpty()) return
+        if (validIps.isEmpty() && !completedFullRun) return
         com.ahoura.asha_scanner_ip.core.storm.StormResolverScan
             .ScannerResultStore(java.io.File(getApplication<Application>().filesDir, "dns_scan_valid.txt"))
             .save(validIps)
@@ -784,6 +919,129 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
 
     fun applyDns(ip: String) {
         viewModelScope.launch { settings.setVpnDnsIp(ip) }
+    }
+
+    fun setDnsSortMode(mode: DnsSortMode) {
+        _dnsState.update { it.copy(sortMode = mode) }
+    }
+
+    // ---- DNS Hunter Controller (Anti-Poisoning & Censorship Verification) ----
+
+    fun setHunterTarget(target: com.ahoura.asha_scanner_ip.core.dns.DnsHunter.Target) {
+        _dnsHunterState.update { it.copy(target = target) }
+    }
+
+    fun setHunterCustomDomain(domain: String) {
+        _dnsHunterState.update { it.copy(customDomain = domain.trim()) }
+    }
+
+    fun setHunterScopeMode(mode: HunterScopeMode) {
+        _dnsHunterState.update { it.copy(scopeMode = mode) }
+    }
+
+    fun toggleHunterIsp(ispName: String) {
+        _dnsHunterState.update { curr ->
+            val set = curr.selectedIspNames.toMutableSet()
+            if (set.contains(ispName)) set.remove(ispName) else set.add(ispName)
+            curr.copy(selectedIspNames = set)
+        }
+    }
+
+    fun selectAllHunterIsps() {
+        _dnsHunterState.update {
+            it.copy(selectedIspNames = com.ahoura.asha_scanner_ip.core.dns.DnsHunterRanges.allProviders.map { p -> p.name }.toSet())
+        }
+    }
+
+    fun clearHunterIsps() {
+        _dnsHunterState.update { it.copy(selectedIspNames = emptySet()) }
+    }
+
+    fun setHunterCustomCidr(text: String) {
+        _dnsHunterState.update { it.copy(customCidrText = text) }
+    }
+
+    fun setHunterFilterMode(mode: HunterFilterMode) {
+        _dnsHunterState.update { it.copy(filterMode = mode) }
+    }
+
+    fun startDnsHunter() {
+        if (_dnsHunterState.value.isRunning) return
+        val state = _dnsHunterState.value
+
+        val ipsToScan = mutableListOf<String>()
+        when (state.scopeMode) {
+            HunterScopeMode.CURATED_RESOLVERS -> {
+                ipsToScan.addAll(_dnsState.value.resolvers.map { it.ip }.distinct())
+            }
+            HunterScopeMode.IRANIAN_ISPS -> {
+                val selectedProviders = com.ahoura.asha_scanner_ip.core.dns.DnsHunterRanges.allProviders
+                    .filter { state.selectedIspNames.contains(it.name) }
+                for (provider in selectedProviders) {
+                    for (cidr in provider.ranges) {
+                        ipsToScan.addAll(com.ahoura.asha_scanner_ip.core.dns.DnsHunter.expandCidr(cidr, maxHosts = 32))
+                        if (ipsToScan.size >= 500) break
+                    }
+                    if (ipsToScan.size >= 500) break
+                }
+            }
+            HunterScopeMode.CUSTOM_CIDR -> {
+                for (line in state.customCidrText.lines()) {
+                    val trimmed = line.trim()
+                    if (trimmed.isNotBlank()) {
+                        if (trimmed.contains('/')) {
+                            ipsToScan.addAll(com.ahoura.asha_scanner_ip.core.dns.DnsHunter.expandCidr(trimmed, maxHosts = 64))
+                        } else if (com.ahoura.asha_scanner_ip.core.dns.DnsProbe.isValidIp(trimmed)) {
+                            ipsToScan.add(trimmed)
+                        }
+                    }
+                }
+            }
+        }
+
+        val targets = ipsToScan.distinct()
+        if (targets.isEmpty()) return
+
+        _dnsHunterState.update {
+            it.copy(
+                isRunning = true,
+                totalCount = targets.size,
+                scannedCount = 0,
+                cleanCount = 0,
+                poisonedCount = 0,
+                secureCount = 0,
+                results = emptyList(),
+            )
+        }
+
+        hunterJob?.cancel()
+        hunterJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                com.ahoura.asha_scanner_ip.core.dns.DnsHunter.hunt(
+                    ips = targets,
+                    target = state.target,
+                    customDomain = state.customDomain,
+                    concurrency = 24,
+                ).collect { res ->
+                    _dnsHunterState.update { curr ->
+                        curr.copy(
+                            results = curr.results + res,
+                            scannedCount = curr.scannedCount + 1,
+                            cleanCount = if (res.isClean) curr.cleanCount + 1 else curr.cleanCount,
+                            poisonedCount = if (res.isPoisoned) curr.poisonedCount + 1 else curr.poisonedCount,
+                            secureCount = if (res.supportsSecureDns) curr.secureCount + 1 else curr.secureCount,
+                        )
+                    }
+                }
+            } finally {
+                _dnsHunterState.update { it.copy(isRunning = false) }
+            }
+        }
+    }
+
+    fun stopDnsHunter() {
+        hunterJob?.cancel()
+        _dnsHunterState.update { it.copy(isRunning = false) }
     }
 
     // ---- StormDNS Auto-Tune (ported from WhiteDNS) ----
@@ -915,6 +1173,17 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
 
         // Load the precise Cloudflare IPv4 ranges and settings off the main thread.
         viewModelScope.launch(Dispatchers.IO) {
+            val ztTeam = SecureStore.getSecret(app, "zero_trust_team")
+            val ztEmail = SecureStore.getSecret(app, "zero_trust_email")
+            val ztToken = SecureStore.getSecret(app, "zero_trust_token")
+            val ztClientId = SecureStore.getSecret(app, "zero_trust_client_id")
+            val ztClientSec = SecureStore.getSecret(app, "zero_trust_client_secret")
+            zeroTrustTeam.value = ztTeam
+            zeroTrustEmail.value = ztEmail
+            zeroTrustToken.value = ztToken
+            zeroTrustClientId.value = ztClientId
+            zeroTrustClientSecret.value = ztClientSec
+
             val ranges = readAssetLines("cf_ipv4.txt")
             val domains = readAssetLines("cf_domains.txt")
             bundledDomains = domains
@@ -924,9 +1193,13 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
             val pasted = runCatching { settings.scanPastedTargets.first() }.getOrDefault("")
             val adEnabled = runCatching { settings.antiDpiEnabled.first() }.getOrDefault(true)
             val adFinalmask = runCatching { settings.antiDpiFinalmask.first() }.getOrDefault(com.ahoura.asha_scanner_ip.core.model.AntiDpiConfig.DEFAULT_FINALMASK)
-            val adFp = runCatching { settings.antiDpiFingerprint.first() }.getOrDefault("unsafe")
+            val adFp = runCatching { settings.antiDpiFingerprint.first() }.getOrDefault("chrome")
             val adAlpn = runCatching { settings.antiDpiAlpn.first() }.getOrDefault("http/1.1")
             val adCiphers = runCatching { settings.antiDpiCipherSuites.first() }.getOrDefault(com.ahoura.asha_scanner_ip.core.model.AntiDpiConfig.DEFAULT_CIPHERS)
+
+            _sniSpoofEnabled.value = runCatching { settings.sniSpoofEnabled.first() }.getOrDefault(false)
+            _sniSpoofDomain.value = runCatching { settings.sniSpoofDomain.first() }.getOrDefault("speed.cloudflare.com")
+            _sniSpoofOverrideIp.value = runCatching { settings.sniSpoofOverrideIp.first() }.getOrDefault("")
 
             val antiDpi = com.ahoura.asha_scanner_ip.core.model.AntiDpiConfig(
                 enabled = adEnabled,
@@ -982,8 +1255,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun fetchCloudflareTrace(): TraceBasic? {
         val endpoints = listOf(
-            "https://1.1.1.1/cdn-cgi/trace",
-            "http://1.1.1.1/cdn-cgi/trace"
+            "https://1.1.1.1/cdn-cgi/trace"
         )
         
         for (urlStr in endpoints) {
@@ -997,32 +1269,17 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
                     val lines = conn.inputStream.bufferedReader().readLines()
                     val colo = lines.find { it.startsWith("colo=") }?.split("=")?.getOrNull(1) ?: "???"
                     val loc = lines.find { it.startsWith("loc=") }?.split("=")?.getOrNull(1) ?: "??"
-                    val asLine = lines.find { it.startsWith("as=") }?.split("=")?.getOrNull(1) ?: ""
-                    
-                    // Comprehensive mapping for Iranian ISPs
-                    val isp = when {
-                        asLine.contains("196822") || asLine.contains("43754") -> "MCI"
-                        asLine.contains("44244") || asLine.contains("197285") || asLine.contains("201193") -> "Irancell"
-                        asLine.contains("31549") -> "Rightel"
-                        asLine.contains("56433") -> "Shatel"
-                        asLine.contains("12880") || asLine.contains("51070") -> "Mokhaberat"
-                        asLine.contains("16322") -> "ParsOnline"
-                        asLine.contains("44376") -> "Asiatech"
-                        asLine.contains("206065") -> "Zitel"
-                        asLine.contains("50810") -> "Mobinnet"
-                        asLine.isNotEmpty() -> asLine.removePrefix("AS").split(" ").getOrNull(0) ?: ""
-                        else -> ""
-                    }
-                    return TraceBasic(colo, loc, isp)
+                    return TraceBasic(colo, loc, "")
                 }
-            } catch (e: Exception) { continue } finally { conn?.disconnect() }
+            } catch (_: Exception) { continue } finally { conn?.disconnect() }
         }
         return null
     }
 
     private fun fetchIspFromMultipleApis(): String? {
         val apis = listOf(
-            "http://ip-api.com/json/?fields=isp",
+            "https://ipwho.is/?fields=connection.isp,connection.asn_org",
+            "https://api.ip.sb/geoip",
             "https://api.db-ip.com/v2/free/self/organization"
         )
         for (apiUrl in apis) {
@@ -1034,20 +1291,89 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
                 conn.readTimeout = 2500
                 if (conn.responseCode == 200) {
                     val res = conn.inputStream.bufferedReader().readText().trim()
-                    val found = "\"([^\"]+)\"".toRegex().findAll(res).lastOrNull()?.groupValues?.get(1)
-                    if (found != null && found.length < 40 && !found.contains("{")) return found
+                    val found = when {
+                        res.startsWith("{") -> {
+                            val json = org.json.JSONObject(res)
+                            val connObj = json.optJSONObject("connection")
+                            connObj?.optString("isp")?.takeIf { it.isNotBlank() }
+                                ?: connObj?.optString("asn_org")?.takeIf { it.isNotBlank() }
+                                ?: json.optString("isp").takeIf { it.isNotBlank() }
+                                ?: json.optString("organization").takeIf { it.isNotBlank() }
+                        }
+                        res.startsWith("\"") -> {
+                            (org.json.JSONTokener(res).nextValue() as? String)?.trim()?.takeIf { it.isNotBlank() }
+                        }
+                        else -> res.takeIf { it.isNotBlank() && !it.contains("<") }
+                    }
+                    if (found != null && found.length < 64) return found
                 }
-            } catch (e: Exception) { continue } finally { conn?.disconnect() }
+            } catch (_: Exception) {
+                continue
+            } finally {
+                conn?.disconnect()
+            }
         }
         return null
     }
 
     private data class TraceBasic(val colo: String, val loc: String, val isp: String)
 
+    sealed class ManualUpdateState {
+        object Idle : ManualUpdateState()
+        object Checking : ManualUpdateState()
+        data class Available(val version: String, val url: String, val body: String?) : ManualUpdateState()
+        object UpToDate : ManualUpdateState()
+        data class Error(val message: String) : ManualUpdateState()
+    }
+
+    private val _manualUpdateState = MutableStateFlow<ManualUpdateState>(ManualUpdateState.Idle)
+    val manualUpdateState: StateFlow<ManualUpdateState> = _manualUpdateState.asStateFlow()
+
+    fun checkForUpdateManual() {
+        if (_manualUpdateState.value is ManualUpdateState.Checking) return
+        _manualUpdateState.value = ManualUpdateState.Checking
+        viewModelScope.launch(Dispatchers.IO) {
+            var conn: java.net.HttpURLConnection? = null
+            try {
+                val url = java.net.URL("https://api.github.com/repos/ashkan9776/asha_scanner/releases/latest")
+                conn = url.openConnection() as java.net.HttpURLConnection
+                conn.requestMethod = "GET"
+                conn.connectTimeout = 7000
+                conn.readTimeout = 7000
+                conn.setRequestProperty("Accept", "application/vnd.github.v3+json")
+
+                if (conn.responseCode == 200) {
+                    val response = conn.inputStream.bufferedReader().readText()
+                    val json = org.json.JSONObject(response)
+                    val tagName = json.optString("tag_name").takeIf { it.isNotBlank() }
+                    val htmlUrl = json.optString("html_url").takeIf { it.isNotBlank() }
+                    val body = json.optString("body").takeIf { it.isNotBlank() }
+
+                    val app = getApplication<Application>()
+                    val packageInfo = app.packageManager.getPackageInfo(app.packageName, 0)
+                    val currentVersion = packageInfo.versionName ?: "0.0.0"
+
+                    if (tagName != null && htmlUrl != null && isNewerVersion(tagName, currentVersion)) {
+                        _manualUpdateState.value = ManualUpdateState.Available(tagName, htmlUrl, body)
+                        _state.update { it.copy(updateInfo = UpdateInfo(tagName, htmlUrl, body)) }
+                    } else {
+                        _manualUpdateState.value = ManualUpdateState.UpToDate
+                    }
+                } else {
+                    _manualUpdateState.value = ManualUpdateState.Error("HTTP ${conn.responseCode}")
+                }
+            } catch (e: Exception) {
+                _manualUpdateState.value = ManualUpdateState.Error(e.message ?: "Network error")
+            } finally {
+                conn?.disconnect()
+            }
+        }
+    }
+
     private fun checkUpdate() {
         var conn: java.net.HttpURLConnection? = null
         try {
-            val url = java.net.URL("https://api.github.com/repos/ashanews9776-eng/asha_scanner/releases/latest")
+            val url = java.net.URL("https://api.github.com/repos/ashkan9776/asha_scanner/releases/latest")
             conn = url.openConnection() as java.net.HttpURLConnection
             conn.requestMethod = "GET"
             conn.connectTimeout = 5000
@@ -1056,17 +1382,16 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
 
             if (conn.responseCode == 200) {
                 val response = conn.inputStream.bufferedReader().readText()
-                // Crude but effective JSON extraction for tag_name, html_url and body
-                val tagName = "\"tag_name\"\\s*:\\s*\"([^\"]+)\"".toRegex().find(response)?.groupValues?.get(1)
-                val htmlUrl = "\"html_url\"\\s*:\\s*\"([^\"]+)\"".toRegex().find(response)?.groupValues?.get(1)
-                val body = "\"body\"\\s*:\\s*\"([^\"]+)\"".toRegex().find(response)?.groupValues?.get(1)
-                    ?.replace("\\r\\n", "\n")?.replace("\\n", "\n")
+                val json = org.json.JSONObject(response)
+                val tagName = json.optString("tag_name").takeIf { it.isNotBlank() }
+                val htmlUrl = json.optString("html_url").takeIf { it.isNotBlank() }
+                val body = json.optString("body").takeIf { it.isNotBlank() }
 
                 val app = getApplication<Application>()
                 val packageInfo = app.packageManager.getPackageInfo(app.packageName, 0)
-                val currentVersion = "v${packageInfo.versionName}"
+                val currentVersion = packageInfo.versionName ?: "0.0.0"
 
-                if (tagName != null && htmlUrl != null && tagName != currentVersion) {
+                if (tagName != null && htmlUrl != null && isNewerVersion(tagName, currentVersion)) {
                     _state.update { it.copy(updateInfo = UpdateInfo(tagName, htmlUrl, body)) }
                 }
             }
@@ -1074,6 +1399,30 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
             e.printStackTrace()
         } finally {
             conn?.disconnect()
+        }
+    }
+
+    internal companion object {
+        fun isNewerVersion(remoteTag: String, currentVersionName: String): Boolean {
+            fun parseParts(raw: String): Pair<List<Int>, Boolean> {
+                val cleaned = raw.trim().removePrefix("v").removePrefix("V")
+                val hasPreRelease = cleaned.contains('-')
+                val core = cleaned.substringBefore('-').substringBefore('+')
+                val nums = core.split('.').map { it.toIntOrNull() ?: 0 }
+                return nums to hasPreRelease
+            }
+
+            val (remoteParts, remotePre) = parseParts(remoteTag)
+            val (currentParts, currentPre) = parseParts(currentVersionName)
+            val maxLen = maxOf(remoteParts.size, currentParts.size)
+
+            for (i in 0 until maxLen) {
+                val r = remoteParts.getOrElse(i) { 0 }
+                val c = currentParts.getOrElse(i) { 0 }
+                if (r != c) return r > c
+            }
+            // If numeric versions match (e.g. 1.0.0 vs 1.0.0-rc1), stable release > pre-release
+            return !remotePre && currentPre
         }
     }
 
@@ -1181,6 +1530,14 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
         setLanguage(if (language.value == Lang.FA) Lang.EN else Lang.FA)
     }
 
+    fun setFontScale(scale: com.ahoura.asha_scanner_ip.core.model.FontScaleOption) {
+        viewModelScope.launch { settings.setFontScale(scale) }
+    }
+
+    fun setAppTheme(theme: com.ahoura.asha_scanner_ip.core.model.AppTheme) {
+        viewModelScope.launch { settings.setAppTheme(theme) }
+    }
+
     /** Parse a paste/CSV blob of IPs into the explicit-IP scan list (Test mode). */
     fun onTestIpsChange(text: String) {
         val ips = text.split('\n', ',', ' ', '\t', ';')
@@ -1223,6 +1580,53 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
                 )
             }
         }
+    }
+
+    fun setSniSpoofEnabled(enabled: Boolean) {
+        _sniSpoofEnabled.value = enabled
+        viewModelScope.launch { settings.setSniSpoofEnabled(enabled) }
+    }
+
+    fun setSniSpoofDomain(domain: String) {
+        _sniSpoofDomain.value = domain
+        viewModelScope.launch { settings.setSniSpoofDomain(domain) }
+    }
+
+    fun setSniSpoofOverrideIp(ip: String) {
+        _sniSpoofOverrideIp.value = ip
+        viewModelScope.launch { settings.setSniSpoofOverrideIp(ip) }
+    }
+
+    fun convertProfileToSpoof(rawLink: String, spoofSni: String = "speed.cloudflare.com", overrideIp: String? = null): String {
+        return com.ahoura.asha_scanner_ip.core.parser.ProxyParser.convertToSpoofLink(rawLink, spoofSni, overrideIp)
+    }
+
+    fun resolveDomain(domain: String) {
+        viewModelScope.launch {
+            _isResolvingDomain.value = true
+            try {
+                val res = com.ahoura.asha_scanner_ip.core.net.DomainResolver.resolve(domain)
+                _domainResolveResult.value = res
+            } finally {
+                _isResolvingDomain.value = false
+            }
+        }
+    }
+
+    fun clearDomainResolveResult() {
+        _domainResolveResult.value = null
+    }
+
+    fun selectCdnProvider(provider: com.ahoura.asha_scanner_ip.core.ipsrc.CdnProvider) {
+        onCustomRangesChange(provider.ranges.joinToString("\n"))
+        // Non-Cloudflare CDNs do not serve /cdn-cgi/trace, so switch from HTTP
+        // trace mode to real TLS+SNI handshake probing automatically.
+        val nextMode = if (provider == com.ahoura.asha_scanner_ip.core.ipsrc.CdnProvider.CLOUDFLARE) {
+            com.ahoura.asha_scanner_ip.core.model.ProbeMode.HTTP
+        } else {
+            com.ahoura.asha_scanner_ip.core.model.ProbeMode.TLS
+        }
+        updateScanConfig { it.copy(sniOverride = provider.defaultSni, mode = nextMode) }
     }
 
     fun setGentle(enabled: Boolean) {
@@ -1355,22 +1759,23 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Configure defaults for Quick Scan (ensures explicit test IPs are cleared). */
+    /** Configure defaults for Quick Scan (ensures explicit test IPs and custom CDN overrides are cleared). */
     fun prepareQuickScan() = updateScanConfig {
-        it.copy(explicitIps = emptyList())
+        it.copy(explicitIps = emptyList(), extraCidrs = emptyList(), sniOverride = "")
     }.also {
-        _state.update { it.copy(testIpsText = "") }
+        _state.update { it.copy(testIpsText = "", customRangesText = "") }
     }
 
     /** Configure defaults for the Discover-Colos preset. */
     fun prepareDiscover() = updateScanConfig {
         it.copy(
-            explicitIps = emptyList(), count = 300, tries = 2, timeoutMs = 5_000,
+            explicitIps = emptyList(), extraCidrs = emptyList(), sniOverride = "",
+            count = 300, tries = 2, timeoutMs = 5_000,
             mode = com.ahoura.asha_scanner_ip.core.model.ProbeMode.HTTP,
             speedTest = false, top = 50, ports = listOf(443),
         )
     }.also {
-        _state.update { it.copy(testIpsText = "") }
+        _state.update { it.copy(testIpsText = "", customRangesText = "") }
     }
 
     // ---- VPN Client Controller ----
@@ -1413,7 +1818,10 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
 
     fun startVpn(context: android.content.Context, profile: com.ahoura.asha_scanner_ip.core.vpn.VpnProfile) {
         setSelectedTransport("custom")
-        com.ahoura.asha_scanner_ip.core.vpn.VpnManager.start(context, profile)
+        val relay = profile.chainViaProfileId?.let { relayId ->
+            savedProfiles.value.firstOrNull { it.id == relayId }
+        }
+        com.ahoura.asha_scanner_ip.core.vpn.VpnManager.start(context, profile, relayProfile = relay)
     }
 
     fun stopVpn(context: android.content.Context) {
@@ -1424,6 +1832,294 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             runCatching { configStore.addProfile(rawLink, customName, cleanIp) }
         }
+    }
+
+    /**
+     * Smart importer: handles a single share link, multiple newline links,
+     * Base64 link bundle, WireGuard `.conf`, raw Xray JSON, OR a remote subscription URL.
+     */
+    fun importFromPastedText(
+        rawText: String,
+        customName: String? = null,
+        onComplete: (Int, Boolean) -> Unit = { _, _ -> },
+    ) {
+        val trimmed = rawText.trim()
+        if (trimmed.isEmpty()) {
+            onComplete(0, false)
+            return
+        }
+        if (ProxyParser.looksLikeSubscriptionUrl(trimmed)) {
+            addAndFetchSubscription(trimmed, customName) { count ->
+                onComplete(count, true)
+            }
+            return
+        }
+        viewModelScope.launch {
+            val links = ProxyParser.extractImportableConfigs(trimmed)
+            val count = configStore.addProfilesBatch(links, customName)
+            onComplete(count, false)
+        }
+    }
+
+    fun setChainViaProfile(profileId: String, relayProfileId: String?) {
+        viewModelScope.launch {
+            configStore.setChainViaProfile(profileId, relayProfileId)
+        }
+    }
+
+    // ── Subscriptions (ZedSecure-grade header & quota support) ───────────────
+
+    fun addAndFetchSubscription(
+        url: String,
+        customName: String? = null,
+        onDone: (Int) -> Unit = {},
+    ) {
+        val cleanUrl = url.trim()
+        if (!cleanUrl.startsWith("http://", ignoreCase = true) && !cleanUrl.startsWith("https://", ignoreCase = true)) {
+            _subStatusMessage.value = "Invalid URL (must start with http:// or https://)"
+            onDone(0)
+            return
+        }
+        val existing = subscriptions.value.firstOrNull { it.url.equals(cleanUrl, ignoreCase = true) }
+        val sub = existing?.copy(name = customName?.ifBlank { null } ?: existing.name)
+            ?: com.ahoura.asha_scanner_ip.core.vpn.Subscription(
+                id = java.util.UUID.randomUUID().toString(),
+                name = customName?.trim().orEmpty(),
+                url = cleanUrl,
+            )
+        refreshSubscription(sub, onDone)
+    }
+
+    fun refreshSubscription(
+        sub: com.ahoura.asha_scanner_ip.core.vpn.Subscription,
+        onDone: (Int) -> Unit = {},
+    ) {
+        viewModelScope.launch {
+            _isRefreshingSubs.value = true
+            _subStatusMessage.value = null
+            try {
+                val activeSocks = com.ahoura.asha_scanner_ip.core.vpn.VpnManager.activeSocksPort(getApplication())
+                val fetched = com.ahoura.asha_scanner_ip.core.vpn.SubscriptionFetcher.fetch(
+                    url = sub.url,
+                    socksProxyPort = activeSocks,
+                )
+                val imported = configStore.replaceSubscriptionProfiles(sub.id, fetched.links)
+                val updated = sub.copy(
+                    name = sub.name.ifBlank { fetched.headers.title.orEmpty() },
+                    title = fetched.headers.title ?: sub.title,
+                    lastUpdated = System.currentTimeMillis(),
+                    serverCount = imported.size,
+                    upload = fetched.headers.upload ?: sub.upload,
+                    download = fetched.headers.download ?: sub.download,
+                    total = fetched.headers.total ?: sub.total,
+                    expireAt = fetched.headers.expireAt ?: sub.expireAt,
+                    updateIntervalHours = fetched.headers.updateIntervalHours ?: sub.updateIntervalHours,
+                )
+                configStore.upsertSubscription(updated)
+                _subStatusMessage.value = if (imported.isEmpty()) {
+                    "0 servers found in subscription"
+                } else {
+                    "✓ ${imported.size} servers synced"
+                }
+                onDone(imported.size)
+            } catch (e: Exception) {
+                _subStatusMessage.value = "Fetch failed: ${e.message ?: "Network error"}"
+                onDone(0)
+            } finally {
+                _isRefreshingSubs.value = false
+            }
+        }
+    }
+
+    fun refreshAllSubscriptions() {
+        val list = subscriptions.value
+        if (list.isEmpty() || _isRefreshingSubs.value) return
+        viewModelScope.launch {
+            _isRefreshingSubs.value = true
+            var totalImported = 0
+            var failures = 0
+            val activeSocks = com.ahoura.asha_scanner_ip.core.vpn.VpnManager.activeSocksPort(getApplication())
+            for (sub in list) {
+                if (!sub.enabled) continue
+                runCatching {
+                    val fetched = com.ahoura.asha_scanner_ip.core.vpn.SubscriptionFetcher.fetch(
+                        url = sub.url,
+                        socksProxyPort = activeSocks,
+                    )
+                    val imported = configStore.replaceSubscriptionProfiles(sub.id, fetched.links)
+                    totalImported += imported.size
+                    configStore.upsertSubscription(
+                        sub.copy(
+                            name = sub.name.ifBlank { fetched.headers.title.orEmpty() },
+                            title = fetched.headers.title ?: sub.title,
+                            lastUpdated = System.currentTimeMillis(),
+                            serverCount = imported.size,
+                            upload = fetched.headers.upload ?: sub.upload,
+                            download = fetched.headers.download ?: sub.download,
+                            total = fetched.headers.total ?: sub.total,
+                            expireAt = fetched.headers.expireAt ?: sub.expireAt,
+                            updateIntervalHours = fetched.headers.updateIntervalHours ?: sub.updateIntervalHours,
+                        )
+                    )
+                }.onFailure { failures++ }
+            }
+            _subStatusMessage.value = if (failures > 0) {
+                "✓ $totalImported servers synced ($failures failed)"
+            } else {
+                "✓ $totalImported servers synced"
+            }
+            _isRefreshingSubs.value = false
+        }
+    }
+
+    fun deleteSubscription(id: String) {
+        viewModelScope.launch { configStore.deleteSubscription(id) }
+    }
+
+    fun clearSubStatus() {
+        _subStatusMessage.value = null
+    }
+
+    // ── One-Tap Auto-Select Fastest Server ───────────────────────────────────
+
+    fun testAllProfilesAndPickFastest(
+        connectFastest: Boolean = false,
+        context: android.content.Context? = null,
+    ) {
+        if (_isTestingAllProfiles.value) return
+        val current = savedProfiles.value
+        if (current.isEmpty()) return
+        viewModelScope.launch {
+            _isTestingAllProfiles.value = true
+            _autoSelectMessage.value = null
+            try {
+                val results = com.ahoura.asha_scanner_ip.core.vpn.VpnManager.measurePingsParallel(current)
+                configStore.updatePingsBatch(results, sortByFastest = true)
+                val bestEntry = results.entries
+                    .filter { it.value != null && it.value!! > 0L }
+                    .minByOrNull { it.value!! }
+                if (bestEntry != null) {
+                    val bestProfile = current.firstOrNull { it.id == bestEntry.key }
+                    if (bestProfile != null) {
+                        configStore.setActiveProfileId(bestProfile.id)
+                        _autoSelectMessage.value = "⚡ ${bestProfile.name} (${bestEntry.value} ms)"
+                        if (connectFastest && context != null) {
+                            startVpn(context, bestProfile.copy(pingMs = bestEntry.value))
+                        }
+                    }
+                } else {
+                    _autoSelectMessage.value = "No reachable servers responded"
+                }
+            } finally {
+                _isTestingAllProfiles.value = false
+            }
+        }
+    }
+
+    // ── Custom Routing Rules Engine ──────────────────────────────────────────
+
+    fun setRoutingBypassLan(enabled: Boolean) {
+        viewModelScope.launch { routingStore.update { it.copy(bypassLan = enabled) } }
+    }
+
+    fun setRoutingBlockAds(enabled: Boolean) {
+        viewModelScope.launch { routingStore.update { it.copy(blockAds = enabled) } }
+    }
+
+    fun setRoutingBlockBitTorrent(enabled: Boolean) {
+        viewModelScope.launch { routingStore.update { it.copy(blockBitTorrent = enabled) } }
+    }
+
+    fun setRoutingBlockQuic(enabled: Boolean) {
+        viewModelScope.launch { routingStore.update { it.copy(blockQuic = enabled) } }
+    }
+
+    fun addRoutingRule(rule: com.ahoura.asha_scanner_ip.core.model.RoutingRule) {
+        viewModelScope.launch {
+            routingStore.update { it.copy(customRules = listOf(rule) + it.customRules) }
+        }
+    }
+
+    fun toggleRoutingRule(ruleId: String) {
+        viewModelScope.launch {
+            routingStore.update { cfg ->
+                cfg.copy(customRules = cfg.customRules.map { r ->
+                    if (r.id == ruleId) r.copy(enabled = !r.enabled) else r
+                })
+            }
+        }
+    }
+
+    fun deleteRoutingRule(ruleId: String) {
+        viewModelScope.launch {
+            routingStore.update { cfg ->
+                cfg.copy(customRules = cfg.customRules.filterNot { it.id == ruleId })
+            }
+        }
+    }
+
+    // ── Full App Backup & Restore ────────────────────────────────────────────
+
+    suspend fun exportBackupJson(): String {
+        val snap = com.ahoura.asha_scanner_ip.data.AppBackupManager.BackupSnapshot(
+            preferences = com.ahoura.asha_scanner_ip.data.AppBackupManager.PreferencesSnapshot(
+                language = language.value.code,
+                theme = appTheme.value.key,
+                fontScale = fontScale.value.key,
+                vpnBypassIr = vpnBypassIr.value,
+                vpnDnsIp = vpnDnsIp.value,
+                sniSpoofEnabled = _sniSpoofEnabled.value,
+                sniSpoofDomain = _sniSpoofDomain.value,
+                sniSpoofOverrideIp = _sniSpoofOverrideIp.value,
+                antiDpiEnabled = _state.value.scanConfig.antiDpi.enabled,
+            ),
+            profiles = savedProfiles.value,
+            subscriptions = subscriptions.value,
+            activeProfileId = activeProfile.value?.id,
+            routingConfig = routingConfig.value,
+        )
+        return com.ahoura.asha_scanner_ip.data.AppBackupManager.exportToJson(snap)
+    }
+
+    suspend fun importBackupJson(rawJson: String): Boolean {
+        val snap = com.ahoura.asha_scanner_ip.data.AppBackupManager.parseFromJson(rawJson) ?: return false
+        configStore.restoreFromBackup(snap.profiles, snap.subscriptions, snap.activeProfileId)
+        routingStore.save(snap.routingConfig)
+
+        val p = snap.preferences
+        settings.setLanguage(if (p.language == Lang.FA.code) Lang.FA else Lang.EN)
+        val restoredTheme = com.ahoura.asha_scanner_ip.core.model.AppTheme.entries
+            .firstOrNull { it.key == p.theme } ?: com.ahoura.asha_scanner_ip.core.model.AppTheme.CYBER_NEON
+        settings.setAppTheme(restoredTheme)
+        val restoredFont = com.ahoura.asha_scanner_ip.core.model.FontScaleOption.entries
+            .firstOrNull { it.key == p.fontScale } ?: com.ahoura.asha_scanner_ip.core.model.FontScaleOption.NORMAL
+        settings.setFontScale(restoredFont)
+        settings.setVpnBypassIr(p.vpnBypassIr)
+        settings.setVpnDnsIp(p.vpnDnsIp)
+        setSniSpoofEnabled(p.sniSpoofEnabled)
+        setSniSpoofDomain(p.sniSpoofDomain)
+        setSniSpoofOverrideIp(p.sniSpoofOverrideIp)
+        setAntiDpiEnabled(p.antiDpiEnabled)
+        return true
+    }
+
+    // ── Tor Manual Bridges ───────────────────────────────────────────────────
+
+    fun saveTorManualBridges(text: String): Boolean {
+        val err = com.ahoura.asha_scanner_ip.core.guard.TorManualBridges.validate(text)
+        _torManualBridgeError.value = err
+        if (err != null) return false
+        com.ahoura.asha_scanner_ip.core.guard.TorManualBridges.save(getApplication(), text)
+        _torManualBridges.value = text.trim()
+        setTorMode("manual")
+        return true
+    }
+
+    fun clearTorManualBridges() {
+        com.ahoura.asha_scanner_ip.core.guard.TorManualBridges.save(getApplication(), "")
+        _torManualBridges.value = ""
+        _torManualBridgeError.value = null
+        if (torMode.value == "manual") setTorMode("auto")
     }
 
     fun updateProfile(profile: com.ahoura.asha_scanner_ip.core.vpn.VpnProfile) {

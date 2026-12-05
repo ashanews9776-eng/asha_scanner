@@ -115,7 +115,7 @@ class Prober(private val cfg: ScanConfig) {
         if (r.avgLatencyMs <= 0.0) return false
         return when (r.mode) {
             ProbeMode.TCP -> true
-            ProbeMode.TLS -> r.tlsOk
+            ProbeMode.TLS -> if (Tls.isCloudflareHttpPort(r.port)) true else r.tlsOk
             ProbeMode.HTTP -> {
                 // If the port is a known TLS port, we require tlsOk. 
                 // Otherwise (like port 2086), we only care about the HTTP response.
@@ -138,7 +138,7 @@ class Prober(private val cfg: ScanConfig) {
 
     private data class TraceResp(val status: Int, val colo: String)
 
-    private fun httpTrace(ssl: SSLSocket?, plain: Socket?, hostHeader: String, timeoutMs: Int): TraceResp? {
+    private suspend fun httpTrace(ssl: SSLSocket?, plain: Socket?, hostHeader: String, timeoutMs: Int): TraceResp? {
         if (ssl == null && plain == null) return null
         
         val socket = ssl ?: plain!!
@@ -156,14 +156,14 @@ class Prober(private val cfg: ScanConfig) {
         val bytes = req.toByteArray(Charsets.US_ASCII)
         val out = socket.getOutputStream()
         
-        if (cfg.fragment) {
+        if (cfg.fragment && plain != null) {
             // Anti-filter: send request in small chunks (fragmentation)
             for (i in bytes.indices step 2) {
                 val len = if (i + 2 <= bytes.size) 2 else 1
                 out.write(bytes, i, len)
                 out.flush()
                 // Randomized delay between 1-5ms to dodge pattern detection
-                Thread.sleep(1L + Random.nextLong(4))
+                delay(1L + Random.nextLong(4))
             }
         } else {
             out.write(bytes)
@@ -193,5 +193,5 @@ class Prober(private val cfg: ScanConfig) {
     }
 
     private fun elapsedMs(startNanos: Long): Long =
-        (System.nanoTime() - startNanos) / 1_000_000
+        ((System.nanoTime() - startNanos) / 1_000_000).coerceAtLeast(1L)
 }

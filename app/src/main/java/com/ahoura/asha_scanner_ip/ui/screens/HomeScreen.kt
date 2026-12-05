@@ -8,8 +8,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -25,38 +27,46 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Place
+import androidx.compose.material.icons.filled.Radar
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ahoura.asha_scanner_ip.BuildConfig
 import com.ahoura.asha_scanner_ip.core.guard.IpFormatter
 import com.ahoura.asha_scanner_ip.core.ipsrc.CloudflareRanges
+import com.ahoura.asha_scanner_ip.core.model.AppTheme
 import com.ahoura.asha_scanner_ip.core.vpn.VpnStatus
 import com.ahoura.asha_scanner_ip.ui.TELEGRAM_HANDLE
 import com.ahoura.asha_scanner_ip.ui.TELEGRAM_URL
+import com.ahoura.asha_scanner_ip.ui.components.CyberCard
 import com.ahoura.asha_scanner_ip.ui.components.CyberTrafficHopHud
-import com.ahoura.asha_scanner_ip.ui.components.GlitchText
 import com.ahoura.asha_scanner_ip.ui.components.HumanLatencyPill
-import com.ahoura.asha_scanner_ip.ui.components.ModernFeatureCard
 import com.ahoura.asha_scanner_ip.ui.components.Pill
 import com.ahoura.asha_scanner_ip.ui.components.SectionLabel
 import com.ahoura.asha_scanner_ip.ui.components.StaggerIn
-import com.ahoura.asha_scanner_ip.ui.components.TypewriterText
 import com.ahoura.asha_scanner_ip.ui.i18n.Lang
 import com.ahoura.asha_scanner_ip.ui.i18n.LocalLang
 import com.ahoura.asha_scanner_ip.ui.i18n.LocalStrings
@@ -68,16 +78,20 @@ import com.ahoura.asha_scanner_ip.ui.theme.AccentMuted
 import com.ahoura.asha_scanner_ip.ui.theme.BlueC
 import com.ahoura.asha_scanner_ip.ui.theme.BorderC
 import com.ahoura.asha_scanner_ip.ui.theme.GoldC
+import com.ahoura.asha_scanner_ip.ui.theme.OnAccent
 import com.ahoura.asha_scanner_ip.ui.theme.OrangeC
+import com.ahoura.asha_scanner_ip.ui.theme.RedC
 import com.ahoura.asha_scanner_ip.ui.theme.ShareTechMono
+import com.ahoura.asha_scanner_ip.ui.theme.SurfaceAltC
 import com.ahoura.asha_scanner_ip.ui.theme.SurfaceC
 import com.ahoura.asha_scanner_ip.ui.theme.TextFadedC
 import com.ahoura.asha_scanner_ip.ui.theme.TextMutedC
 import com.ahoura.asha_scanner_ip.ui.theme.TextPrimaryC
 import com.ahoura.asha_scanner_ip.ui.theme.TextSecondaryC
 import com.ahoura.asha_scanner_ip.ui.theme.Vazirmatn
+import com.ahoura.asha_scanner_ip.ui.theme.bodyFamily
 import com.ahoura.asha_scanner_ip.ui.theme.displayFamily
-import com.ahoura.asha_scanner_ip.ui.theme.monoFamily
+import com.ahoura.asha_scanner_ip.ui.theme.isLightTheme
 
 private val Teal = Color(0xFF14B8A6)
 
@@ -93,83 +107,111 @@ fun HomeScreen(
     onSpeedTest: () -> Unit,
     onAbout: () -> Unit,
     onToggleLang: () -> Unit,
+    onDomainResolver: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val s = LocalStrings.current
     val lang = LocalLang.current
     val fa = lang == Lang.FA
-    val state by vm.state.collectAsState()
-    val vpnStats by vm.vpnStats.collectAsState()
+    val state by vm.state.collectAsStateWithLifecycle()
+    val vpnStats by vm.vpnStats.collectAsStateWithLifecycle()
+    val appTheme by vm.appTheme.collectAsStateWithLifecycle()
     val scrollState = rememberScrollState()
 
     Column(
         Modifier
             .fillMaxSize()
             .verticalScroll(scrollState)
-            .padding(horizontal = 14.dp)
+            .padding(horizontal = 16.dp),
     ) {
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(16.dp))
 
-        // ---- Header ----
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        // ── Clean Brand Header + Quick Controls ───────────────────────────────
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Column(Modifier.weight(1f)) {
-                GlitchText(
-                    "ASHA SCANNER",
-                    color = Accent,
-                    fontSize = 15.sp,
-                    letterSpacing = 2.sp,
+                Text(
+                    text = if (fa) "آشا اسکنر" else "Asha Scanner",
+                    color = TextPrimaryC,
+                    fontFamily = displayFamily(lang),
+                    fontSize = 22.sp,
                     fontWeight = FontWeight.Bold,
                 )
                 Spacer(Modifier.height(2.dp))
-                if (fa) {
-                    Text(s.homeSubtitle, color = TextMutedC, fontFamily = Vazirmatn, fontSize = 11.sp)
-                } else {
-                    TypewriterText(s.homeSubtitle, color = TextMutedC, fontSize = 9.sp, letterSpacing = 2.sp)
-                }
+                Text(
+                    text = s.homeSubtitle,
+                    color = TextSecondaryC,
+                    fontFamily = bodyFamily(lang),
+                    fontSize = 12.sp,
+                )
             }
-            LangChip(lang, onToggleLang)
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                // Quick Light / Dark switch
+                HeaderIconButton(
+                    icon = if (isLightTheme) Icons.Filled.DarkMode else Icons.Filled.LightMode,
+                    tint = if (isLightTheme) BlueC else OrangeC,
+                    contentDescription = "Theme",
+                    onClick = {
+                        val next = if (appTheme == AppTheme.LIGHT_CLEAN) AppTheme.CYBER_NEON else AppTheme.LIGHT_CLEAN
+                        vm.setAppTheme(next)
+                    },
+                )
+                LangChip(lang, onToggleLang)
+                HeaderIconButton(
+                    icon = Icons.Default.Settings,
+                    tint = TextPrimaryC,
+                    contentDescription = "Settings",
+                    onClick = onAbout,
+                )
+            }
         }
 
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(12.dp))
 
-        // ---- Network Carrier Bar & Version Pill ----
+        // ── Live Carrier / Status Strip ───────────────────────────────────────
         Row(
             Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            // Carrier pill with live pulsing indicator
-            Box(
+            Row(
                 Modifier
-                    .clip(RoundedCornerShape(6.dp))
+                    .clip(RoundedCornerShape(999.dp))
                     .background(SurfaceC)
-                    .border(0.5.dp, BorderC, RoundedCornerShape(6.dp))
-                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                    .border(1.dp, BorderC, RoundedCornerShape(999.dp))
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(if (vpnStats.status.isConnected) Accent else BlueC)
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = state.ispInfo.take(24),
-                        color = TextSecondaryC,
-                        fontFamily = if (fa) Vazirmatn else ShareTechMono,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
-                }
+                Box(
+                    Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(if (vpnStats.status.isConnected) Accent else BlueC),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = state.ispInfo.take(26),
+                    color = TextSecondaryC,
+                    fontFamily = bodyFamily(lang),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
 
-            Pill("v${BuildConfig.VERSION_NAME} · IR-OPTIMIZED")
+            Pill("v${BuildConfig.VERSION_NAME}")
         }
 
         Spacer(Modifier.height(16.dp))
 
-        // ---- Resume scan banner if snapshot exists ----
+        // ── Resume Scan Banner (if interrupted scan exists) ───────────────────
         if (state.resumeSnapshot != null) {
             val snap = state.resumeSnapshot!!
             val bannerText = s.resumeScanBanner
@@ -177,31 +219,28 @@ fun HomeScreen(
                 .replace("{1}", snap.totalCount.toString().localizeDigits(lang))
                 .replace("{2}", snap.healthyResults.size.toString().localizeDigits(lang))
 
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(Accent.copy(alpha = 0.08f))
-                    .border(1.dp, Accent.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
-                    .padding(12.dp)
+            CyberCard(
+                modifier = Modifier.fillMaxWidth(),
+                bgColor = AccentMuted,
+                borderColor = AccentBorder,
             ) {
-                Column {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(
                             Modifier
-                                .size(8.dp)
-                                .background(Accent, RoundedCornerShape(2.dp))
+                                .size(9.dp)
+                                .clip(CircleShape)
+                                .background(Accent),
                         )
-                        Spacer(Modifier.width(8.dp))
+                        Spacer(Modifier.width(10.dp))
                         Text(
                             text = bannerText,
-                            color = Color.White,
-                            fontFamily = if (fa) Vazirmatn else monoFamily(lang),
-                            fontSize = 11.sp,
+                            color = TextPrimaryC,
+                            fontFamily = bodyFamily(lang),
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
                     }
-                    Spacer(Modifier.height(10.dp))
                     Row(
                         Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -209,392 +248,516 @@ fun HomeScreen(
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .clip(RoundedCornerShape(4.dp))
+                                .clip(RoundedCornerShape(10.dp))
                                 .background(Accent)
                                 .clickable {
                                     vm.resumeScan()
                                     onQuick()
                                 }
-                                .padding(vertical = 8.dp),
-                            contentAlignment = Alignment.Center
+                                .padding(vertical = 10.dp),
+                            contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                text = s.resumeScanBtn.uppercase(),
-                                color = Color.Black,
-                                fontFamily = monoFamily(lang),
-                                fontSize = 11.sp,
+                                text = s.resumeScanBtn,
+                                color = OnAccent,
+                                fontFamily = bodyFamily(lang),
+                                fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
                             )
                         }
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
-                                .border(0.5.dp, TextMutedC, RoundedCornerShape(4.dp))
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(SurfaceC)
+                                .border(1.dp, BorderC, RoundedCornerShape(10.dp))
                                 .clickable { vm.discardResume() }
-                                .padding(horizontal = 14.dp, vertical = 8.dp),
-                            contentAlignment = Alignment.Center
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.Center,
                         ) {
                             Text(
                                 text = s.discardResumeBtn,
-                                color = TextMutedC,
-                                fontFamily = monoFamily(lang),
-                                fontSize = 11.sp,
+                                color = TextSecondaryC,
+                                fontFamily = bodyFamily(lang),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
                             )
                         }
                     }
                 }
             }
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(14.dp))
         }
 
-        // ==========================================
-        // HERO CARD 1: ASHA SMART VPN (اتصال هوشمند آشا)
-        // ==========================================
+        // ── HERO CARD: ASHA SMART VPN ─────────────────────────────────────────
         StaggerIn(0) {
             val isConnected = vpnStats.status.isConnected
-            val isConnecting = vpnStats.status == VpnStatus.CONNECTING
-            val borderColor = when {
-                isConnected -> Accent
-                isConnecting -> OrangeC
-                else -> AccentBorder.copy(alpha = 0.5f)
+            val isConnecting = vpnStats.status == VpnStatus.CONNECTING || vpnStats.status == VpnStatus.DISCONNECTING
+            val statusColor = when (vpnStats.status) {
+                VpnStatus.CONNECTED -> Accent
+                VpnStatus.CONNECTING, VpnStatus.DISCONNECTING -> OrangeC
+                VpnStatus.ERROR -> RedC
+                VpnStatus.DISCONNECTED -> TextMutedC
             }
-            val glowBg = when {
-                isConnected -> Accent.copy(alpha = 0.08f)
-                isConnecting -> OrangeC.copy(alpha = 0.08f)
-                else -> SurfaceC
+            val statusLabel = when (vpnStats.status) {
+                VpnStatus.CONNECTED -> s.connected
+                VpnStatus.CONNECTING, VpnStatus.DISCONNECTING -> s.connecting
+                VpnStatus.ERROR -> if (fa) "خطا" else "ERROR"
+                VpnStatus.DISCONNECTED -> s.disconnected
+            }
+            val heroShape = RoundedCornerShape(20.dp)
+            val heroBrush = when {
+                isConnected -> Brush.linearGradient(
+                    listOf(Accent.copy(alpha = if (isLightTheme) 0.14f else 0.18f), SurfaceC),
+                )
+                isConnecting -> Brush.linearGradient(
+                    listOf(OrangeC.copy(alpha = if (isLightTheme) 0.14f else 0.16f), SurfaceC),
+                )
+                else -> Brush.linearGradient(
+                    listOf(SurfaceC, SurfaceC),
+                )
             }
 
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(glowBg)
-                    .border(1.dp, borderColor, RoundedCornerShape(12.dp))
+                    .clip(heroShape)
+                    .background(heroBrush)
+                    .border(
+                        width = if (isConnected || isConnecting) 1.5.dp else 1.dp,
+                        color = if (isConnected || isConnecting) statusColor.copy(alpha = 0.55f) else BorderC,
+                        shape = heroShape,
+                    )
                     .clickable(onClick = onVpn)
-                    .padding(16.dp)
+                    .padding(18.dp),
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    // Left Icon with animated status ring
-                    Box(
-                        Modifier
-                            .size(48.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(
-                                when {
-                                    isConnected -> Accent.copy(alpha = 0.18f)
-                                    isConnecting -> OrangeC.copy(alpha = 0.18f)
-                                    else -> AccentMuted
-                                }
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = if (isConnected) Icons.Filled.Shield else Icons.Filled.Bolt,
-                            contentDescription = null,
-                            tint = if (isConnected) Accent else (if (isConnecting) OrangeC else Accent),
-                            modifier = Modifier.size(24.dp)
-                        )
-                    }
-
-                    Spacer(Modifier.width(14.dp))
-
-                    Column(Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = s.smartVpnCardTitle,
-                                color = TextPrimaryC,
-                                fontFamily = displayFamily(lang),
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 15.sp,
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            Modifier
+                                .size(52.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(
+                                    when {
+                                        isConnected -> Accent.copy(alpha = 0.18f)
+                                        isConnecting -> OrangeC.copy(alpha = 0.18f)
+                                        else -> AccentMuted
+                                    },
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = if (isConnected) Icons.Filled.Shield else Icons.Filled.Bolt,
+                                contentDescription = null,
+                                tint = if (isConnecting) OrangeC else Accent,
+                                modifier = Modifier.size(26.dp),
                             )
-                            Spacer(Modifier.width(8.dp))
-                            // Status Pill
-                            val statusLabel = when (vpnStats.status) {
-                                VpnStatus.CONNECTED -> s.connected
-                                VpnStatus.CONNECTING -> s.connecting
-                                VpnStatus.DISCONNECTING -> s.connecting
-                                VpnStatus.ERROR -> "ERROR"
-                                VpnStatus.DISCONNECTED -> s.disconnected
+                        }
+
+                        Spacer(Modifier.width(14.dp))
+
+                        Column(Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = s.smartVpnCardTitle,
+                                    color = TextPrimaryC,
+                                    fontFamily = displayFamily(lang),
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 17.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
-                            val statusColor = when (vpnStats.status) {
-                                VpnStatus.CONNECTED -> Accent
-                                VpnStatus.CONNECTING -> OrangeC
-                                VpnStatus.ERROR -> Color(0xFFEF4444)
-                                VpnStatus.DISCONNECTING -> OrangeC
-                                VpnStatus.DISCONNECTED -> TextMutedC
-                            }
+                            Spacer(Modifier.height(4.dp))
                             Pill(
                                 text = statusLabel,
                                 textColor = statusColor,
-                                borderColor = statusColor.copy(alpha = 0.4f),
-                                bgColor = statusColor.copy(alpha = 0.1f)
+                                borderColor = statusColor.copy(alpha = 0.35f),
+                                bgColor = statusColor.copy(alpha = 0.12f),
                             )
                         }
 
-                        Spacer(Modifier.height(3.dp))
-
-                        if (isConnected) {
-                            val sec = vpnStats.connectedDurationSeconds
-                            val timeStr = "%02d:%02d:%02d".format(sec / 3600, (sec % 3600) / 60, sec % 60)
-                            val ping = vpnStats.pingMs
-                            val pingPart = if (ping != null) " · ${ping}ms" else ""
-                            Text(
-                                text = "${timeStr.localizeDigits(lang)}$pingPart",
-                                color = AccentDim,
-                                fontFamily = ShareTechMono,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            if (ping != null && ping > 0) {
-                                Spacer(Modifier.height(4.dp))
-                                HumanLatencyPill(latencyMs = ping)
-                            }
-                        } else {
-                            Text(
-                                text = s.smartVpnCardSubtitle,
-                                color = TextSecondaryC,
-                                fontFamily = Vazirmatn,
-                                fontSize = 10.sp,
-                                lineHeight = 14.sp,
+                        Box(
+                            Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(if (isConnected) Accent else SurfaceAltC)
+                                .border(1.dp, if (isConnected) Accent else BorderC, CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ChevronRight,
+                                contentDescription = null,
+                                tint = if (isConnected) OnAccent else TextPrimaryC,
+                                modifier = Modifier.size(20.dp),
                             )
                         }
                     }
 
-                    Icon(
-                        imageVector = Icons.Default.ChevronRight,
-                        contentDescription = null,
-                        tint = if (isConnected) Accent else TextMutedC,
-                        modifier = Modifier.size(20.dp)
-                    )
+                    if (isConnected) {
+                        val sec = vpnStats.connectedDurationSeconds
+                        val timeStr = "%02d:%02d:%02d".format(sec / 3600, (sec % 3600) / 60, sec % 60)
+                        val ping = vpnStats.pingMs
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "${timeStr.localizeDigits(lang)}${if (ping != null) "  ·  ${ping}ms" else ""}",
+                                color = AccentDim,
+                                fontFamily = ShareTechMono,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            if (ping != null && ping > 0) {
+                                HumanLatencyPill(latencyMs = ping)
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = s.smartVpnCardSubtitle,
+                            color = TextSecondaryC,
+                            fontFamily = bodyFamily(lang),
+                            fontSize = 12.sp,
+                            lineHeight = 18.sp,
+                        )
+                    }
                 }
             }
 
             if (isConnected) {
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(10.dp))
                 CyberTrafficHopHud(
                     isConnected = true,
                     carrierName = state.ispInfo.ifBlank { "Mobile Network" },
-                    exitLocation = vpnStats.country?.let { IpFormatter.flag(it) + " " + it } ?: "🇩🇪 Germany",
+                    exitLocation = vpnStats.country?.let { IpFormatter.flag(it) + " " + it } ?: "—",
                     onClick = onVpn,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth(),
                 )
-            }
-        }
-
-        Spacer(Modifier.height(10.dp))
-
-        // ==========================================
-        // HERO CARD 2: SMART CLEAN IP SCANNER (اسکن هوشمند آی‌پی تمیز)
-        // ==========================================
-        StaggerIn(1) {
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(SurfaceC)
-                    .border(0.5.dp, BorderC, RoundedCornerShape(12.dp))
-                    .clickable(onClick = onQuick)
-                    .padding(16.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        Modifier
-                            .size(48.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(BlueC.copy(alpha = 0.12f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Speed,
-                            contentDescription = null,
-                            tint = BlueC,
-                            modifier = Modifier.size(24.dp)
-                        )
-                    }
-
-                    Spacer(Modifier.width(14.dp))
-
-                    Column(Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = s.cleanIpScanTitle,
-                                color = TextPrimaryC,
-                                fontFamily = displayFamily(lang),
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp,
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Pill(
-                                text = "1-TAP",
-                                textColor = BlueC,
-                                borderColor = BlueC.copy(alpha = 0.3f),
-                                bgColor = BlueC.copy(alpha = 0.08f)
-                            )
-                        }
-
-                        Spacer(Modifier.height(3.dp))
-
-                        Text(
-                            text = s.cleanIpScanSubtitle,
-                            color = TextSecondaryC,
-                            fontFamily = Vazirmatn,
-                            fontSize = 10.sp,
-                            lineHeight = 14.sp,
-                        )
-                    }
-
-                    Icon(
-                        imageVector = Icons.Default.ChevronRight,
-                        contentDescription = null,
-                        tint = TextMutedC,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
             }
         }
 
         Spacer(Modifier.height(18.dp))
 
-        // ==========================================
-        // SECTION: TOOLS & DIAGNOSTICS (ابزارها و قابلیت‌ها)
-        // ==========================================
+        // ── PRIMARY TOOLS: 2×2 BENTO GRID ─────────────────────────────────────
         SectionLabel(label = s.homeToolsTitle)
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(10.dp))
 
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            // Speed Test
-            StaggerIn(2) {
-                ModernFeatureCard(
-                    icon = Icons.Filled.Speed,
-                    iconTint = Accent,
-                    title = s.speedTestTitle,
-                    subtitle = s.speedTestSubtitle,
-                    onClick = onSpeedTest,
-                )
+        StaggerIn(1) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    BentoToolTile(
+                        icon = Icons.Filled.Radar,
+                        tint = BlueC,
+                        title = s.cleanIpScanTitle,
+                        subtitle = s.cleanIpScanSubtitle,
+                        badge = "1-TAP",
+                        onClick = onQuick,
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                    )
+                    BentoToolTile(
+                        icon = Icons.Filled.Dns,
+                        tint = GoldC,
+                        title = s.dnsTool,
+                        subtitle = s.dnsToolDesc,
+                        onClick = onDns,
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                    )
+                }
+
+                Row(
+                    Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    BentoToolTile(
+                        icon = Icons.Filled.Speed,
+                        tint = Accent,
+                        title = s.speedTestTitle,
+                        subtitle = s.speedTestSubtitle,
+                        onClick = onSpeedTest,
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                    )
+                    BentoToolTile(
+                        icon = Icons.Filled.Tune,
+                        tint = Teal,
+                        title = s.customScan,
+                        subtitle = s.customScanDesc,
+                        onClick = onCustom,
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                    )
+                }
             }
+        }
 
-            // Test Custom IPs
-            StaggerIn(3) {
-                ModernFeatureCard(
-                    icon = Icons.Filled.CheckCircle,
-                    iconTint = OrangeC,
-                    title = s.testIps,
-                    subtitle = s.testIpsDesc,
-                    onClick = onTest,
-                )
-            }
+        Spacer(Modifier.height(14.dp))
 
-            // Custom Scan (Advanced Range Tuning)
-            StaggerIn(4) {
-                ModernFeatureCard(
-                    icon = Icons.Filled.Tune,
-                    iconTint = BlueC,
-                    title = s.customScan,
-                    subtitle = s.customScanDesc,
-                    onClick = onCustom,
-                )
-            }
-
-            // Discover Colos (Data Centers)
-            StaggerIn(5) {
-                ModernFeatureCard(
-                    icon = Icons.Filled.Place,
-                    iconTint = Teal,
-                    title = s.discoverColos,
-                    subtitle = s.discoverColosDesc,
-                    onClick = onDiscover,
-                )
-            }
-
-            // DNS & Anti-Sanction Tool
-            StaggerIn(6) {
-                ModernFeatureCard(
-                    icon = Icons.Filled.Dns,
-                    iconTint = GoldC,
-                    title = s.dnsTool,
-                    subtitle = s.dnsToolDesc,
-                    onClick = onDns,
-                )
+        // ── SECONDARY DIAGNOSTICS GROUPED CARD ────────────────────────────────
+        StaggerIn(2) {
+            CyberCard(
+                modifier = Modifier.fillMaxWidth(),
+                padding = androidx.compose.foundation.layout.PaddingValues(0.dp),
+            ) {
+                Column {
+                    UtilityListRow(
+                        icon = Icons.Filled.CheckCircle,
+                        tint = OrangeC,
+                        title = s.testIps,
+                        subtitle = s.testIpsDesc,
+                        onClick = onTest,
+                    )
+                    HorizontalDivider(color = BorderC.copy(alpha = 0.6f), thickness = 1.dp, modifier = Modifier.padding(horizontal = 16.dp))
+                    UtilityListRow(
+                        icon = Icons.Filled.Place,
+                        tint = Teal,
+                        title = s.discoverColos,
+                        subtitle = s.discoverColosDesc,
+                        onClick = onDiscover,
+                    )
+                    HorizontalDivider(color = BorderC.copy(alpha = 0.6f), thickness = 1.dp, modifier = Modifier.padding(horizontal = 16.dp))
+                    UtilityListRow(
+                        icon = Icons.Filled.Language,
+                        tint = Accent,
+                        title = s.domainResolverTitle,
+                        subtitle = s.domainResolverSubtitle,
+                        onClick = onDomainResolver,
+                    )
+                }
             }
         }
 
         Spacer(Modifier.height(16.dp))
 
-        // ---- Telegram Channel Card ----
+        // ── TELEGRAM COMMUNITY CARD ───────────────────────────────────────────
         Row(
             Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(8.dp))
-                .background(BlueC.copy(alpha = 0.06f))
-                .border(0.5.dp, BlueC.copy(alpha = 0.3f), RoundedCornerShape(8.dp))
+                .clip(RoundedCornerShape(16.dp))
+                .background(BlueC.copy(alpha = 0.08f))
+                .border(1.dp, BlueC.copy(alpha = 0.28f), RoundedCornerShape(16.dp))
                 .clickable { openUrl(context, TELEGRAM_URL) }
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+                .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(Icons.AutoMirrored.Filled.Send, null, tint = BlueC, modifier = Modifier.size(20.dp))
+            Box(
+                Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(BlueC.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.AutoMirrored.Filled.Send, null, tint = BlueC, modifier = Modifier.size(20.dp))
+            }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(
-                    if (fa) s.telegramChannel else s.telegramChannel.uppercase(),
-                    color = TextMutedC,
-                    fontFamily = monoFamily(lang),
-                    fontSize = if (fa) 10.sp else 9.sp,
-                    letterSpacing = if (fa) 0.sp else 1.2.sp,
+                    text = s.telegramChannel,
+                    color = TextSecondaryC,
+                    fontFamily = bodyFamily(lang),
+                    fontSize = 11.sp,
                 )
-                Text(TELEGRAM_HANDLE, color = BlueC, fontFamily = ShareTechMono, fontSize = 13.sp)
+                Text(
+                    text = TELEGRAM_HANDLE,
+                    color = BlueC,
+                    fontFamily = ShareTechMono,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                )
             }
-            Text(
-                s.join,
-                color = BlueC,
-                fontFamily = displayFamily(lang),
-                fontWeight = FontWeight.Bold,
-                fontSize = 12.sp,
-                letterSpacing = if (fa) 0.sp else 1.sp,
+            Pill(
+                text = s.join,
+                textColor = BlueC,
+                borderColor = BlueC.copy(alpha = 0.35f),
+                bgColor = BlueC.copy(alpha = 0.12f),
             )
         }
 
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(16.dp))
 
-        // ---- Footer ----
+        // ── Compact Footer ────────────────────────────────────────────────────
         Row(
             Modifier
                 .fillMaxWidth()
-                .padding(vertical = 12.dp),
+                .padding(vertical = 8.dp, horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            val footFont = if (fa) Vazirmatn else ShareTechMono
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("${s.cfRanges} ", color = TextFadedC, fontFamily = footFont, fontSize = 9.sp)
-                Text("${CloudflareRanges.V4.size}", color = Accent, fontFamily = ShareTechMono, fontSize = 9.sp)
-                Text(" ${s.cidrs}", color = TextFadedC, fontFamily = footFont, fontSize = 9.sp)
+                Text("${s.cfRanges} ", color = TextFadedC, fontFamily = bodyFamily(lang), fontSize = 11.sp)
+                Text("${CloudflareRanges.V4.size}", color = Accent, fontFamily = ShareTechMono, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                Text(" ${s.cidrs}", color = TextFadedC, fontFamily = bodyFamily(lang), fontSize = 11.sp)
             }
             Text(
-                if (fa) s.license else s.license.uppercase(),
+                text = s.license,
                 color = TextSecondaryC,
-                fontFamily = footFont,
-                fontSize = 9.sp,
-                letterSpacing = if (fa) 0.sp else 1.sp,
+                fontFamily = bodyFamily(lang),
+                fontSize = 11.sp,
                 modifier = Modifier.clickable(onClick = onAbout),
             )
         }
 
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(20.dp))
     }
 }
 
-/** Tiny pill that switches to the other language (FA ⇄ EN). */
+@Composable
+private fun HeaderIconButton(
+    icon: ImageVector,
+    tint: Color,
+    contentDescription: String,
+    onClick: () -> Unit,
+) {
+    Box(
+        Modifier
+            .size(38.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(SurfaceC)
+            .border(1.dp, BorderC, RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, contentDescription = contentDescription, tint = tint, modifier = Modifier.size(18.dp))
+    }
+}
+
+@Composable
+private fun BentoToolTile(
+    icon: ImageVector,
+    tint: Color,
+    title: String,
+    subtitle: String,
+    badge: String? = null,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val lang = LocalLang.current
+    val shape = RoundedCornerShape(18.dp)
+    Box(
+        modifier
+            .clip(shape)
+            .background(SurfaceC)
+            .border(1.dp, BorderC, shape)
+            .clickable(onClick = onClick)
+            .padding(14.dp),
+    ) {
+        Column(verticalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxHeight()) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Box(
+                    Modifier
+                        .size(42.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(tint.copy(alpha = 0.13f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(icon, null, tint = tint, modifier = Modifier.size(21.dp))
+                }
+                if (badge != null) {
+                    Pill(
+                        text = badge,
+                        textColor = tint,
+                        borderColor = tint.copy(alpha = 0.35f),
+                        bgColor = tint.copy(alpha = 0.12f),
+                    )
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            Column {
+                Text(
+                    text = title,
+                    color = TextPrimaryC,
+                    fontFamily = displayFamily(lang),
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = subtitle,
+                    color = TextSecondaryC,
+                    fontFamily = bodyFamily(lang),
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun UtilityListRow(
+    icon: ImageVector,
+    tint: Color,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+) {
+    val lang = LocalLang.current
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier
+                .size(40.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(tint.copy(alpha = 0.12f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, null, tint = tint, modifier = Modifier.size(20.dp))
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = TextPrimaryC,
+                fontFamily = displayFamily(lang),
+                fontWeight = FontWeight.Bold,
+                fontSize = 14.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = subtitle,
+                color = TextSecondaryC,
+                fontFamily = bodyFamily(lang),
+                fontSize = 11.sp,
+                lineHeight = 15.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Icon(Icons.Default.ChevronRight, null, tint = TextMutedC, modifier = Modifier.size(20.dp))
+    }
+}
+
+/** Crisp pill that switches between FA and EN. */
 @Composable
 private fun LangChip(lang: Lang, onToggle: () -> Unit) {
     val label = if (lang == Lang.EN) "فارسی" else "EN"
     val font = if (lang == Lang.EN) Vazirmatn else ShareTechMono
     Box(
         Modifier
-            .clip(RoundedCornerShape(6.dp))
-            .background(BlueC.copy(alpha = 0.08f))
-            .border(0.5.dp, BlueC.copy(alpha = 0.4f), RoundedCornerShape(6.dp))
+            .height(38.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(SurfaceC)
+            .border(1.dp, BorderC, RoundedCornerShape(12.dp))
             .clickable(onClick = onToggle)
-            .padding(horizontal = 12.dp, vertical = 6.dp),
+            .padding(horizontal = 12.dp),
+        contentAlignment = Alignment.Center,
     ) {
         Text(label, color = BlueC, fontFamily = font, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
     }

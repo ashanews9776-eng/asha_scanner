@@ -35,7 +35,7 @@ import androidx.compose.material3.Text
 import androidx.compose.ui.window.Dialog
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -78,6 +78,7 @@ import com.ahoura.asha_scanner_ip.ui.theme.AccentMuted
 import com.ahoura.asha_scanner_ip.ui.theme.BlueC
 import com.ahoura.asha_scanner_ip.ui.theme.BorderC
 import com.ahoura.asha_scanner_ip.ui.theme.GoldC
+import com.ahoura.asha_scanner_ip.ui.theme.OnAccent
 import com.ahoura.asha_scanner_ip.ui.theme.OrangeC
 import com.ahoura.asha_scanner_ip.ui.theme.RedC
 import com.ahoura.asha_scanner_ip.ui.theme.ShareTechMono
@@ -114,7 +115,7 @@ fun ResultsScreen(
     onConnectVpn: ((cleanIp: String) -> Unit)? = null,
     onOpenVpn: (() -> Unit)? = null,
 ) {
-    val state by vm.state.collectAsState()
+    val state by vm.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val results = remember(state.progress.best) { ResultSort.bySpeed(state.progress.best) }
@@ -560,7 +561,7 @@ private fun ResultRowFull(
                 ) {
                     Text(
                         grade.label,
-                        color = Color.Black,
+                        color = OnAccent,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         fontFamily = ShareTechMono
@@ -756,7 +757,7 @@ private fun GradeLegend() {
                     Modifier.size(18.dp).clip(CircleShape).background(gradeColor(g)),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(g.label, color = Color.Black, fontSize = 10.sp, fontWeight = FontWeight.Bold, fontFamily = ShareTechMono)
+                    Text(g.label, color = OnAccent, fontSize = 10.sp, fontWeight = FontWeight.Bold, fontFamily = ShareTechMono)
                 }
                 Box(Modifier.size(10.dp))
                 Text(
@@ -862,22 +863,36 @@ private fun CleanIpActionDialog(
 
                 Spacer(Modifier.size(4.dp))
 
-                // Action items
-                ActionDialogItem(
-                    icon = Icons.Filled.Bolt,
-                    iconTint = Accent,
-                    title = s.connectWarp,
-                    subtitle = "WireGuard Tunnel",
-                    onClick = onConnectWarp
-                )
+                // Action items. The WARP transports only accept WARP gateway
+                // addresses (162.159.19x.x …): a Cloudflare CDN edge from a normal
+                // scan is silently discarded by the core, so offering these for
+                // it promised a connection that never used the scanned IP.
+                val isWarpIp = com.ahoura.asha_scanner_ip.core.guard.CoreConfig.isWarpEndpoint(r.ip)
+                if (isWarpIp) {
+                    ActionDialogItem(
+                        icon = Icons.Filled.Bolt,
+                        iconTint = Accent,
+                        title = s.connectWarp,
+                        subtitle = "WireGuard Tunnel",
+                        onClick = onConnectWarp
+                    )
 
-                ActionDialogItem(
-                    icon = Icons.Filled.Shield,
-                    iconTint = BlueC,
-                    title = s.connectMasque,
-                    subtitle = "HTTP/3 CONNECT-IP",
-                    onClick = onConnectMasque
-                )
+                    ActionDialogItem(
+                        icon = Icons.Filled.Shield,
+                        iconTint = BlueC,
+                        title = s.connectMasque,
+                        subtitle = "HTTP/3 CONNECT-IP",
+                        onClick = onConnectMasque
+                    )
+                } else {
+                    Text(
+                        s.warpActionsNeedWarpIp,
+                        color = TextMutedC,
+                        fontFamily = if (fa) com.ahoura.asha_scanner_ip.ui.theme.Vazirmatn else ShareTechMono,
+                        fontSize = 10.sp,
+                        lineHeight = 14.sp,
+                    )
+                }
 
                 if (hasConfig && onConnectCustom != null) {
                     ActionDialogItem(
@@ -889,13 +904,15 @@ private fun CleanIpActionDialog(
                     )
                 }
 
-                ActionDialogItem(
-                    icon = Icons.Filled.PushPin,
-                    iconTint = AccentDim,
-                    title = s.pinAsWarpEndpoint,
-                    subtitle = "Save as Cloudflare manual endpoint",
-                    onClick = onPinEndpoint
-                )
+                if (isWarpIp) {
+                    ActionDialogItem(
+                        icon = Icons.Filled.PushPin,
+                        iconTint = AccentDim,
+                        title = s.pinAsWarpEndpoint,
+                        subtitle = "Save as Cloudflare manual endpoint",
+                        onClick = onPinEndpoint
+                    )
+                }
 
                 ActionDialogItem(
                     icon = Icons.Filled.Speed,

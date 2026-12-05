@@ -77,6 +77,7 @@ import com.ahoura.asha_scanner_ip.ui.theme.BlueC
 import com.ahoura.asha_scanner_ip.ui.theme.OrangeC
 import com.ahoura.asha_scanner_ip.ui.theme.RedC
 import com.ahoura.asha_scanner_ip.ui.theme.ShareTechMono
+import com.ahoura.asha_scanner_ip.ui.theme.SurfaceAltC
 import com.ahoura.asha_scanner_ip.ui.theme.SurfaceC
 import com.ahoura.asha_scanner_ip.ui.theme.TextMuted
 import com.ahoura.asha_scanner_ip.ui.theme.TextPrimary
@@ -96,11 +97,11 @@ data class HopNode(
 )
 
 private fun HopState.color(): Color = when (this) {
-    HopState.ACTIVE -> Color(0xFF00FF99)       // Cyberpunk Neon Green
-    HopState.CONNECTING -> Color(0xFFFFB300)   // Amber
-    HopState.FAILED -> Color(0xFFFF3366)       // Neon Red
-    HopState.BYPASSED -> Color(0xFF5A7084)     // Muted Blue-Grey
-    HopState.IDLE -> Color(0xFF38B6FF)         // Electric Blue
+    HopState.ACTIVE -> Accent
+    HopState.CONNECTING -> OrangeC
+    HopState.FAILED -> RedC
+    HopState.BYPASSED -> TextMuted
+    HopState.IDLE -> BlueC
 }
 
 private fun HopState.label(isFa: Boolean): String = when (this) {
@@ -122,25 +123,18 @@ fun LivePathButton(
     val isConnected = vpnStats.status == VpnStatus.CONNECTED
     val isConnecting = vpnStats.status == VpnStatus.CONNECTING
     val dotColor = when {
-        isConnected -> Color(0xFF00FF99)
-        isConnecting -> Color(0xFFFFB300)
-        vpnStats.status == VpnStatus.ERROR -> Color(0xFFFF3366)
+        isConnected -> Accent
+        isConnecting -> OrangeC
+        vpnStats.status == VpnStatus.ERROR -> RedC
         else -> TextMuted
     }
 
-    val shape = RoundedCornerShape(10.dp)
+    val shape = RoundedCornerShape(14.dp)
     Row(
         modifier = modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(
-                Brush.horizontalGradient(
-                    listOf(
-                        Color(0xFF0D1722),
-                        Color(0xFF091018),
-                    )
-                )
-            )
+            .background(SurfaceC)
             .border(1.dp, BorderC, shape)
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 11.dp),
@@ -306,7 +300,7 @@ fun LivePathDialog(
                 .fillMaxWidth()
                 .fillMaxHeight(0.88f)
                 .clip(RoundedCornerShape(16.dp))
-                .background(Color(0xFF0A1017))
+                .background(SurfaceC)
                 .border(1.dp, BorderC, RoundedCornerShape(16.dp))
                 .padding(16.dp),
         ) {
@@ -433,7 +427,7 @@ private fun HopCard(
                 Brush.horizontalGradient(
                     listOf(
                         tint.copy(alpha = if (isBypassed) 0.03f else 0.09f),
-                        Color(0xFF0C141E),
+                        SurfaceAltC,
                     )
                 )
             )
@@ -536,7 +530,7 @@ private fun HopCard(
                     .fillMaxWidth()
                     .padding(top = 10.dp)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(Color(0xFF070F18))
+                    .background(SurfaceAltC)
                     .border(0.5.dp, BorderC, RoundedCornerShape(10.dp))
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -640,7 +634,7 @@ private fun PathLegend(isFa: Boolean) {
     Row(
         Modifier
             .fillMaxWidth()
-            .background(Color(0xFF070F18), RoundedCornerShape(8.dp))
+            .background(SurfaceAltC, RoundedCornerShape(10.dp))
             .border(0.5.dp, BorderC, RoundedCornerShape(8.dp))
             .padding(horizontal = 10.dp, vertical = 7.dp),
         horizontalArrangement = Arrangement.SpaceBetween,

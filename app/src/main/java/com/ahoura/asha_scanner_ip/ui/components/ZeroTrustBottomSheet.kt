@@ -28,7 +28,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -73,15 +73,15 @@ fun ZeroTrustBottomSheet(
     val lang = LocalLang.current
     val fa = lang == Lang.FA
 
-    val team by vm.zeroTrustTeam.collectAsState()
-    val email by vm.zeroTrustEmail.collectAsState()
-    val token by vm.zeroTrustToken.collectAsState()
-    val clientId by vm.zeroTrustClientId.collectAsState()
-    val clientSecret by vm.zeroTrustClientSecret.collectAsState()
-    val gateway by vm.zeroTrustGateway.collectAsState()
-    val otpSent by vm.zeroTrustOtpSent.collectAsState()
-    val busy by vm.zeroTrustBusy.collectAsState()
-    val message by vm.zeroTrustMessage.collectAsState()
+    val team by vm.zeroTrustTeam.collectAsStateWithLifecycle()
+    val email by vm.zeroTrustEmail.collectAsStateWithLifecycle()
+    val token by vm.zeroTrustToken.collectAsStateWithLifecycle()
+    val clientId by vm.zeroTrustClientId.collectAsStateWithLifecycle()
+    val clientSecret by vm.zeroTrustClientSecret.collectAsStateWithLifecycle()
+    val gateway by vm.zeroTrustGateway.collectAsStateWithLifecycle()
+    val otpSent by vm.zeroTrustOtpSent.collectAsStateWithLifecycle()
+    val busy by vm.zeroTrustBusy.collectAsStateWithLifecycle()
+    val message by vm.zeroTrustMessage.collectAsStateWithLifecycle()
 
     var localTeam by remember(team) { mutableStateOf(team) }
     var localEmail by remember(email) { mutableStateOf(email) }

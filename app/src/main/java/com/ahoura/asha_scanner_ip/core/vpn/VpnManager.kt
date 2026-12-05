@@ -58,64 +58,119 @@ object VpnManager {
                 val speedRx = intent.getLongExtra(GuardVpnService.EXTRA_TRAFFIC_SPEED_RX, -1L)
 
                 _stats.update { current ->
-                    var newStatus = current.status
-                    var newError = current.errorMessage
-                    var newDetail = detail ?: current.detailMessage
-
-                    if (statusStr != null) {
-                        when (statusStr) {
-                            GuardVpnService.STATUS_CONNECTED -> {
-                                newStatus = VpnStatus.CONNECTED
-                                newError = null
-                                // Don't carry the stale "Connecting…" text into
-                                // the connected state — clear it unless the
-                                // service sent an explicit connected detail.
-                                newDetail = detail
-                                if (connectedSinceMs == 0L) {
-                                    connectedSinceMs = System.currentTimeMillis()
-                                    startDurationTicker()
-                                }
-                            }
-                            GuardVpnService.STATUS_CONNECTING,
-                            GuardVpnService.STATUS_STARTING,
-                            GuardVpnService.STATUS_SCANNING -> {
-                                newStatus = VpnStatus.CONNECTING
-                                newError = null
-                            }
-                            GuardVpnService.STATUS_DISCONNECTED -> {
-                                newStatus = VpnStatus.DISCONNECTED
-                                connectedSinceMs = 0L
-                                stopDurationTicker()
-                            }
-                            GuardVpnService.STATUS_FAILED -> {
-                                newStatus = VpnStatus.ERROR
-                                newError = detail ?: "Connection failed"
-                                connectedSinceMs = 0L
-                                stopDurationTicker()
+                    val next = reduceStatusBroadcast(
+                        current = current,
+                        statusStr = statusStr,
+                        detail = detail,
+                        progress = progress,
+                        exitIp = exitIp,
+                        country = country,
+                        pingStr = pingStr,
+                        speedTx = speedTx,
+                        speedRx = speedRx,
+                    )
+                    when (statusStr) {
+                        GuardVpnService.STATUS_CONNECTED -> {
+                            if (connectedSinceMs == 0L) {
+                                connectedSinceMs = System.currentTimeMillis()
+                                startDurationTicker()
                             }
                         }
+                        GuardVpnService.STATUS_DISCONNECTED -> {
+                            connectedSinceMs = 0L
+                            stopDurationTicker()
+                            com.ahoura.asha_scanner_ip.core.guard.ConnectionStepsStore.reset()
+                        }
+                        GuardVpnService.STATUS_FAILED -> {
+                            connectedSinceMs = 0L
+                            stopDurationTicker()
+                        }
                     }
-
-                    val newExitIp = exitIp ?: current.exitIp
-                    val newCountry = country ?: current.country
-                    val pingMsVal = pingStr?.filter { it.isDigit() }?.toLongOrNull() ?: current.pingMs
-                    val tx = if (speedTx >= 0) speedTx else current.uploadBps
-                    val rx = if (speedRx >= 0) speedRx else current.downloadBps
-
-                    current.copy(
-                        status = newStatus,
-                        detailMessage = newDetail,
-                        progress = if (progress >= 0) progress else current.progress,
-                        errorMessage = newError,
-                        exitIp = newExitIp,
-                        country = newCountry,
-                        pingMs = pingMsVal,
-                        uploadBps = tx,
-                        downloadBps = rx,
-                    )
+                    next
                 }
             }
         }
+    }
+
+    internal fun reduceStatusBroadcast(
+        current: VpnStats,
+        statusStr: String?,
+        detail: String?,
+        progress: Int,
+        exitIp: String?,
+        country: String?,
+        pingStr: String?,
+        speedTx: Long,
+        speedRx: Long,
+    ): VpnStats {
+        var newStatus = current.status
+        var newError = current.errorMessage
+        var newDetail = detail ?: current.detailMessage
+        var newProgress = if (progress >= 0) progress else current.progress
+        var newExitIp = exitIp ?: current.exitIp
+        var newCountry = country ?: current.country
+        var newPingMs = pingStr?.filter { it.isDigit() }?.toLongOrNull() ?: current.pingMs
+        var tx = if (speedTx >= 0) speedTx else current.uploadBps
+        var rx = if (speedRx >= 0) speedRx else current.downloadBps
+        var duration = current.connectedDurationSeconds
+
+        if (statusStr != null) {
+            when (statusStr) {
+                GuardVpnService.STATUS_CONNECTED -> {
+                    newStatus = VpnStatus.CONNECTED
+                    newError = null
+                    newDetail = detail
+                    newProgress = -1
+                }
+                GuardVpnService.STATUS_CONNECTING,
+                GuardVpnService.STATUS_STARTING,
+                GuardVpnService.STATUS_SCANNING -> {
+                    newStatus = VpnStatus.CONNECTING
+                    newError = null
+                    // Clear stale progress when entering CONNECTING or when the
+                    // service explicitly resets progress to -1 (e.g. reconnect).
+                    if (progress < 0 && (current.status != VpnStatus.CONNECTING || detail?.contains("Reconnecting", ignoreCase = true) == true)) {
+                        newProgress = -1
+                    }
+                }
+                GuardVpnService.STATUS_DISCONNECTED -> {
+                    newStatus = VpnStatus.DISCONNECTED
+                    newError = null
+                    newDetail = detail
+                    newProgress = -1
+                    newExitIp = null
+                    newCountry = null
+                    newPingMs = null
+                    tx = 0L
+                    rx = 0L
+                    duration = 0L
+                }
+                GuardVpnService.STATUS_FAILED -> {
+                    newStatus = VpnStatus.ERROR
+                    newError = detail ?: "Connection failed"
+                    newProgress = -1
+                    newExitIp = null
+                    newCountry = null
+                    newPingMs = null
+                    tx = 0L
+                    rx = 0L
+                    duration = 0L
+                }
+            }
+        }
+
+        return current.copy(
+            status = newStatus,
+            detailMessage = newDetail,
+            progress = newProgress,
+            errorMessage = newError,
+            exitIp = newExitIp,
+            country = newCountry,
+            pingMs = newPingMs,
+            uploadBps = tx,
+            downloadBps = rx,
+            connectedDurationSeconds = duration,
+        )
     }
 
     /**
@@ -144,16 +199,62 @@ object VpnManager {
         true
     }
 
+    /**
+     * The port a custom/Aether session's own engine listens on, set by
+     * [AshaVpnService] for the session's lifetime (it differs from the
+     * defaults in SOCKS-proxy mode).
+     */
+    @Volatile
+    var sessionSocksPort: Int? = null
+
+    /**
+     * The loopback SOCKS5 port that carries traffic through the CURRENT tunnel,
+     * or null when the session has none (WARP in VPN mode: the native core
+     * drives the TUN directly and opens no listener).
+     *
+     * This app is excluded from its own VPN, so anything it fetches "through
+     * the tunnel" (exit-IP check, speed test) must go through this port — a
+     * direct request reports the carrier link instead. Previously both callers
+     * hardcoded 1821, Tor's front port, so they failed for every other
+     * transport.
+     */
+    fun activeSocksPort(context: Context): Int? {
+        if (com.ahoura.asha_scanner_ip.core.guard.TorManager.isTorActive &&
+            com.ahoura.asha_scanner_ip.core.guard.TorSocksFront.isRunning
+        ) {
+            return com.ahoura.asha_scanner_ip.core.guard.TorManager.FRONT_SOCKS_PORT
+        }
+        if (com.ahoura.asha_scanner_ip.core.guard.ShardSocksFront.isRunning) {
+            return com.ahoura.asha_scanner_ip.core.guard.ShardSocksFront.LISTEN_PORT
+        }
+        if (com.ahoura.asha_scanner_ip.core.guard.ShardManager.isRunning) {
+            return com.ahoura.asha_scanner_ip.core.guard.ShardManager.listenPort
+        }
+        sessionSocksPort?.let { port ->
+            if (com.ahoura.asha_scanner_ip.core.validator.XrayProcessManager.isRunning ||
+                com.ahoura.asha_scanner_ip.core.aether.AetherCliProcessManager.isRunning
+            ) return port
+        }
+        if (com.ahoura.asha_scanner_ip.core.guard.TunnelStatus.isProxyMode) {
+            return CoreConfig.sharedSocksPort(context)
+        }
+        // tun2socks with none of the fronts above is Psiphon in VPN mode.
+        if (com.ahoura.asha_scanner_ip.core.guard.Tun2SocksManager.isRunning) {
+            return CoreConfig.SOCKS_PORT
+        }
+        return null
+    }
+
     fun updateStats(transform: (VpnStats) -> VpnStats) {
         _stats.update(transform)
     }
 
     /**
      * Checks if VPN permission is required. Returns an Intent if permission dialog must be shown,
-     * or null if already granted or if running in SOCKS-only proxy mode.
+     * or null if already granted or if running in SOCKS-only proxy mode (unless forced).
      */
-    fun prepareVpn(activity: Activity): Intent? {
-        if (CoreConfig.proxyOnly(activity)) return null
+    fun prepareVpn(activity: Activity, forceVpn: Boolean = false): Intent? {
+        if (!forceVpn && CoreConfig.proxyOnly(activity)) return null
         return VpnService.prepare(activity)
     }
 
@@ -180,6 +281,12 @@ object VpnManager {
                 errorMessage = null,
                 detailMessage = "Starting $transport...",
                 progress = -1,
+                exitIp = null,
+                country = null,
+                pingMs = null,
+                uploadBps = 0L,
+                downloadBps = 0L,
+                connectedDurationSeconds = 0L,
                 tunnelMode = CoreConfig.tunnelMode(context),
                 localLanIp = CoreConfig.localNetworkAddress(context),
             )
@@ -188,9 +295,9 @@ object VpnManager {
     }
 
     /**
-     * Starts the AshaVpnService with a custom proxy profile.
+     * Starts the AshaVpnService with a custom proxy profile (and optional relay profile for 2-hop chaining).
      */
-    fun start(context: Context, profile: VpnProfile) {
+    fun start(context: Context, profile: VpnProfile, relayProfile: VpnProfile? = null) {
         init(context)
         val intent = Intent(context, AshaVpnService::class.java).apply {
             action = AshaVpnService.ACTION_START
@@ -198,6 +305,10 @@ object VpnManager {
             putExtra(AshaVpnService.EXTRA_RAW_CONFIG, profile.raw)
             putExtra(AshaVpnService.EXTRA_CLEAN_IP, profile.cleanIp)
             putExtra(AshaVpnService.EXTRA_PROFILE_NAME, profile.name)
+            if (relayProfile != null && relayProfile.id != profile.id) {
+                putExtra(AshaVpnService.EXTRA_RELAY_RAW_CONFIG, relayProfile.raw)
+                putExtra(AshaVpnService.EXTRA_RELAY_CLEAN_IP, relayProfile.cleanIp)
+            }
         }
         _stats.update {
             it.copy(
@@ -207,6 +318,12 @@ object VpnManager {
                 errorMessage = null,
                 detailMessage = "Connecting ${profile.name}...",
                 progress = -1,
+                exitIp = null,
+                country = null,
+                pingMs = null,
+                uploadBps = 0L,
+                downloadBps = 0L,
+                connectedDurationSeconds = 0L,
                 tunnelMode = CoreConfig.tunnelMode(context),
                 localLanIp = CoreConfig.localNetworkAddress(context),
             )
@@ -222,8 +339,15 @@ object VpnManager {
             action = AshaVpnService.ACTION_STOP
         }
         _stats.update { it.copy(status = VpnStatus.DISCONNECTING, detailMessage = "Disconnecting...") }
-        context.startService(intent)
+        val started = runCatching { context.startService(intent) }.isSuccess
+        if (!started) {
+            runCatching { ContextCompat.startForegroundService(context, intent) }
+        }
+        runCatching {
+            context.getSystemService(android.app.NotificationManager::class.java)?.cancel(1)
+        }
         stopDurationTicker()
+        com.ahoura.asha_scanner_ip.core.guard.ConnectionStepsStore.reset()
     }
 
     private fun startDurationTicker() {
@@ -253,21 +377,59 @@ object VpnManager {
     }
 
     /**
-     * Measures TCP + TLS handshake delay in ms for a given profile.
+     * Measures TCP (+ optional TLS) handshake delay in ms for a given profile.
      */
     suspend fun measurePing(profile: VpnProfile): Long? = withContext(Dispatchers.IO) {
-        val target = if (profile.proxy.protocol == com.ahoura.asha_scanner_ip.core.model.Protocol.AETHER) {
+        val proto = profile.proxy.protocol
+        val target = if (proto == com.ahoura.asha_scanner_ip.core.model.Protocol.AETHER) {
             profile.targetAddress.ifBlank { "162.159.192.1" }
         } else {
             profile.targetAddress
         }
+        if (target.isBlank() || target == "custom-json") return@withContext null
         val port = if (profile.proxy.port > 0) profile.proxy.port else 443
-        val sni = if (profile.proxy.protocol == com.ahoura.asha_scanner_ip.core.model.Protocol.AETHER) {
-            profile.proxy.sni.ifBlank { "www.cloudflare.com" }
-        } else {
-            profile.proxy.effectiveSni()
+        val useTls = when (proto) {
+            com.ahoura.asha_scanner_ip.core.model.Protocol.AETHER -> true
+            com.ahoura.asha_scanner_ip.core.model.Protocol.WIREGUARD,
+            com.ahoura.asha_scanner_ip.core.model.Protocol.STORMDNS,
+            com.ahoura.asha_scanner_ip.core.model.Protocol.RAW_JSON -> false
+            else -> profile.proxy.security.equals("tls", ignoreCase = true) ||
+                profile.proxy.security.equals("reality", ignoreCase = true)
+        }
+        val sni = when {
+            !useTls -> ""
+            proto == com.ahoura.asha_scanner_ip.core.model.Protocol.AETHER ->
+                profile.proxy.sni.ifBlank { "www.cloudflare.com" }
+            else -> profile.proxy.effectiveSni()
         }
         measurePingDirect(target, port, sni)
+    }
+
+    /**
+     * Probes multiple profiles in parallel (bounded concurrency) and returns a map of
+     * `profileId -> latencyMs` (null if unreachable). Used by One-Tap Auto-Select Fastest.
+     */
+    suspend fun measurePingsParallel(
+        profiles: List<VpnProfile>,
+        maxConcurrency: Int = 10,
+    ): Map<String, Long?> = withContext(Dispatchers.IO) {
+        if (profiles.isEmpty()) return@withContext emptyMap()
+        val sem = kotlinx.coroutines.sync.Semaphore(maxConcurrency.coerceIn(1, 20))
+        val results = java.util.concurrent.ConcurrentHashMap<String, Long>()
+        kotlinx.coroutines.coroutineScope {
+            profiles.map { p ->
+                launch {
+                    sem.acquire()
+                    try {
+                        val ms = measurePing(p)
+                        if (ms != null) results[p.id] = ms
+                    } finally {
+                        sem.release()
+                    }
+                }
+            }.forEach { it.join() }
+        }
+        profiles.associate { it.id to results[it.id] }
     }
 
     /**

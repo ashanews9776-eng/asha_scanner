@@ -74,6 +74,7 @@ object ConnectionStepsStore {
         val clean = text.trim().take(180)
         if (clean.isEmpty() || clean.equals("null", ignoreCase = true)) return
         val current = mutableStatus.value
+        if (current.phase == ConnectionPhase.CONNECTED || current.phase == ConnectionPhase.IDLE) return
         val steps = current.steps.toMutableList()
         val last = steps.lastOrNull()
         if (last != null && last.state == StepState.RUNNING && last.text.startsWith("Scan ")) {
@@ -88,12 +89,13 @@ object ConnectionStepsStore {
     fun scan(text: String, outcome: String) {
         val clean = text.trim().take(180)
         if (clean.isEmpty() || clean.equals("null", ignoreCase = true)) return
+        val current = mutableStatus.value
+        if (current.phase == ConnectionPhase.CONNECTED || current.phase == ConnectionPhase.IDLE) return
         val state = when (outcome) {
             "trying" -> StepState.RUNNING
             "accepted" -> StepState.DONE
             else -> StepState.FAILED
         }
-        val current = mutableStatus.value
         val steps = current.steps.toMutableList()
         val last = steps.lastOrNull()
         if (last != null && last.state == StepState.RUNNING && last.text.startsWith("Scan ")) {
@@ -112,13 +114,18 @@ object ConnectionStepsStore {
         val clean = text.trim().take(180)
         if (clean.isEmpty() || clean.equals("null", ignoreCase = true)) return
         val current = mutableStatus.value
+        val effectiveState = if (current.phase == ConnectionPhase.CONNECTED || current.phase == ConnectionPhase.IDLE) {
+            if (state == StepState.RUNNING) StepState.DONE else state
+        } else {
+            state
+        }
         val steps = current.steps.toMutableList()
         val last = steps.lastOrNull()
         if (last != null && last.text == clean) return
         if (last != null && last.state == StepState.RUNNING) {
             steps[steps.lastIndex] = last.copy(state = StepState.DONE)
         }
-        steps += ConnectionStep(clean, state)
+        steps += ConnectionStep(clean, effectiveState)
         mutableStatus.value = current.copy(steps = steps.takeLast(32))
     }
 
@@ -175,8 +182,14 @@ object ConnectionStepsStore {
                                 line.startsWith("No usable MASQUE") ||
                                 line.startsWith("Saved addresses failed") ||
                                 line.contains("refused")
+                            val isCompletedAction = line.startsWith("Saved clean") ||
+                                line.startsWith("HTTP/2 started") ||
+                                line.startsWith("MASQUE accepted") ||
+                                line.startsWith("New certificate saved")
                             if (isRetry) {
                                 note(line, StepState.RETRYING)
+                            } else if (isCompletedAction) {
+                                note(line, StepState.DONE)
                             } else {
                                 note(line, StepState.RUNNING)
                             }
@@ -190,6 +203,7 @@ object ConnectionStepsStore {
                 val detail = if (rawDetail.isBlank() || rawDetail.equals("null", ignoreCase = true)) "" else rawDetail
                 when (status) {
                     "connected" -> update(ConnectionPhase.CONNECTED, 100, detail.ifBlank { "Connection established" })
+                    "disconnected" -> reset()
                     "failed" -> update(ConnectionPhase.FAILED, 0, detail.ifBlank { "Connection failed" })
                 }
             }

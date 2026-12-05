@@ -56,7 +56,9 @@ import com.ahoura.asha_scanner_ip.ui.components.CyberToggle
 import com.ahoura.asha_scanner_ip.ui.i18n.LocalStrings
 import com.ahoura.asha_scanner_ip.ui.theme.Accent
 import com.ahoura.asha_scanner_ip.ui.theme.AccentDim
+import com.ahoura.asha_scanner_ip.ui.theme.AccentMuted
 import com.ahoura.asha_scanner_ip.ui.theme.BorderC
+import com.ahoura.asha_scanner_ip.ui.theme.OnAccent
 import com.ahoura.asha_scanner_ip.ui.theme.ShareTechMono
 import com.ahoura.asha_scanner_ip.ui.theme.SurfaceC
 import com.ahoura.asha_scanner_ip.ui.theme.TextMutedC
@@ -73,7 +75,7 @@ fun SplitTunnelScreen(
     val splitSettings = remember { SplitTunnelSettings(context) }
 
     var mode by remember { mutableStateOf(splitSettings.mode()) }
-    var selectedPkgs by remember { mutableStateOf(splitSettings.packages().toMutableSet()) }
+    var selectedPkgs by remember { mutableStateOf<Set<String>>(splitSettings.packages().toSet()) }
 
     var allApps by remember { mutableStateOf<List<AppEntry>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
@@ -86,12 +88,12 @@ fun SplitTunnelScreen(
         loading = false
         val currentInstalled = loaded.map { it.packageName }.toSet()
         splitSettings.cleanup(currentInstalled)
-        selectedPkgs = splitSettings.packages().toMutableSet()
+        selectedPkgs = splitSettings.packages().toSet()
     }
 
     fun persist(newMode: SplitTunnelSettings.Mode, newPkgs: Set<String>) {
         mode = newMode
-        selectedPkgs = newPkgs.toMutableSet()
+        selectedPkgs = newPkgs.toSet()
         splitSettings.save(newMode, newPkgs)
     }
 
@@ -268,6 +270,31 @@ fun SplitTunnelScreen(
                 }
             }
 
+            Spacer(Modifier.height(6.dp))
+
+            // Quick Auto-Select Domestic & Banking Apps
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(AccentMuted)
+                    .border(0.5.dp, Accent.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
+                    .clickable {
+                        val domestic = allApps.filter { isDomesticOrBankingApp(it.packageName, it.label) }.map { it.packageName }
+                        val newSet = selectedPkgs.toMutableSet().apply { addAll(domestic) }
+                        persist(SplitTunnelSettings.Mode.EXCLUDE, newSet)
+                    }
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = s.autoSelectDomestic,
+                    color = Accent,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
             Spacer(Modifier.height(8.dp))
         }
 
@@ -385,7 +412,7 @@ fun SplitTunnelScreen(
                             },
                             colors = CheckboxDefaults.colors(
                                 checkedColor = Accent,
-                                checkmarkColor = Color.Black,
+                                checkmarkColor = OnAccent,
                                 uncheckedColor = BorderC
                             )
                         )
@@ -421,4 +448,46 @@ private fun ModeTab(
             overflow = TextOverflow.Ellipsis
         )
     }
+}
+
+private fun isDomesticOrBankingApp(pkg: String, label: String): Boolean {
+    val p = pkg.lowercase()
+    val l = label.lowercase()
+    return p.startsWith("ir.") ||
+            p.contains(".ir.") ||
+            p.contains("bank") ||
+            p.contains("snapp") ||
+            p.contains("tapsi") ||
+            p.contains("tap30") ||
+            p.contains("divar") ||
+            p.contains("bazaar") ||
+            p.contains("cafebazaar") ||
+            p.contains("rubika") ||
+            p.contains("eitaa") ||
+            p.contains("shaparak") ||
+            p.contains("asanpardakht") ||
+            p.contains("saman") ||
+            p.contains("mellat") ||
+            p.contains("melli") ||
+            p.contains("tejarat") ||
+            p.contains("sepah") ||
+            p.contains("saderat") ||
+            p.contains("pasargad") ||
+            p.contains("parsian") ||
+            p.contains("refah") ||
+            p.contains("keshavarzi") ||
+            p.contains("maskan") ||
+            p.contains("blubank") ||
+            p.contains("resalat") ||
+            p.contains("nobitex") ||
+            p.contains("wallex") ||
+            p.contains("digikala") ||
+            p.contains("torob") ||
+            l.contains("بانک") ||
+            l.contains("همراه کارت") ||
+            l.contains("اسنپ") ||
+            l.contains("تپسی") ||
+            l.contains("دیوار") ||
+            l.contains("دیجی کالا") ||
+            l.contains("روبیکا")
 }

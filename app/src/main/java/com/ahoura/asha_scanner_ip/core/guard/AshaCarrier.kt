@@ -23,15 +23,15 @@ object AshaCarrier {
         val isWifi = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
         val isEthernet = caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true
 
-        if (isWifi || isEthernet) {
-            // Wi-Fi or Ethernet: verify SIM operator as well, in case user is on hotspot or cellular Wi-Fi modem
-            val simCarrier = checkTelephony(context)
-            if (simCarrier != "unknown") return simCarrier
-            return "fixed"
-        }
-
         if (isCellular) {
             return checkTelephony(context)
+        }
+
+        if (isWifi || isEthernet) {
+            // Wi-Fi / Ethernet uses the router's ISP, NOT the device's cellular SIM;
+            // checking simOperator here misclassified home/office Wi-Fi users with
+            // an MCI SIM as "mci" and disabled H2/API TLS fragmentation.
+            return "fixed"
         }
 
         return checkTelephony(context)

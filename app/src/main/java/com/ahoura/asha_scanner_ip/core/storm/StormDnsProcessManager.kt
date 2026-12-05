@@ -220,7 +220,8 @@ class StormDnsProcessManager(private val context: Context) {
     }
 
     private fun cleanupStaleFiles(dir: File) {
-        dir.listFiles()?.filter { it.name.startsWith(".storm-") }?.forEach {
+        val cutoff = System.currentTimeMillis() - 3600_000L
+        dir.listFiles()?.filter { it.name.startsWith(".storm-") && it.lastModified() < cutoff }?.forEach {
             runCatching { it.delete() }
         }
     }

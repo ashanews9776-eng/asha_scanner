@@ -22,7 +22,10 @@ import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
 import java.util.Collections
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -42,7 +45,7 @@ class ScanEngine(
 
         val logs = Collections.synchronizedList(ArrayList<String>())
         fun log(msg: String) {
-            val timestamp = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())
+            val timestamp = LocalTime.now().format(LOG_TIME_FORMATTER)
             synchronized(logs) {
                 logs.add("[$timestamp] $msg")
                 if (logs.size > 50) logs.removeAt(0)
@@ -52,7 +55,7 @@ class ScanEngine(
         fun snapshotLogs() = synchronized(logs) { ArrayList(logs) }
 
         // Apply Gentle Mode overrides: max 25 concurrency, min 6s timeout, 40 probes/s rate limit
-        val effectiveConcurrency = if (cfg.gentle) cfg.concurrency.coerceIn(1, 25) else cfg.concurrency.coerceIn(1, 512)
+        val effectiveConcurrency = if (cfg.gentle) cfg.concurrency.coerceIn(1, 25) else cfg.concurrency.coerceIn(1, 128)
         val effectiveTimeoutMs = if (cfg.gentle) maxOf(cfg.timeoutMs, 6000L) else cfg.timeoutMs
         val effectiveCfg = cfg.copy(concurrency = effectiveConcurrency, timeoutMs = effectiveTimeoutMs)
 
@@ -108,12 +111,23 @@ class ScanEngine(
             log("Running explicit scan on ${effectiveCfg.explicitIps.size} targets ($primaryTotal probes)")
         } else {
             val source = try {
-                IpSource.build(
-                    useV4 = effectiveCfg.useV4,
-                    useV6 = effectiveCfg.useV6,
-                    extra = effectiveCfg.extraCidrs,
-                    v4Ranges = effectiveCfg.customV4Ranges.ifEmpty { com.ahoura.asha_scanner_ip.core.ipsrc.CloudflareRanges.V4 },
-                )
+                // When the user picked custom CIDRs (Multi-CDN provider, ISP
+                // preset, or manual CIDR list), scan ONLY those ranges instead
+                // of diluting them inside the 4.6k bundled Cloudflare blocks.
+                if (effectiveCfg.extraCidrs.isNotEmpty()) {
+                    IpSource.build(
+                        useV4 = false,
+                        useV6 = false,
+                        extra = effectiveCfg.extraCidrs,
+                    )
+                } else {
+                    IpSource.build(
+                        useV4 = effectiveCfg.useV4,
+                        useV6 = effectiveCfg.useV6,
+                        extra = emptyList(),
+                        v4Ranges = effectiveCfg.customV4Ranges.ifEmpty { com.ahoura.asha_scanner_ip.core.ipsrc.CloudflareRanges.V4 },
+                    )
+                }
             } catch (e: Exception) {
                 send(ScanProgress(phase = ScanPhase.ERROR, error = e.message, elapsedMs = elapsed(), logs = snapshotLogs()))
                 return@channelFlow
@@ -180,6 +194,12 @@ class ScanEngine(
 
         // ---- Phase 1b: Fallback ----
         var usingFallback = false
+        // Edge IP -> the domain it was resolved from. Phase 1.5 must re-probe a
+        // fallback edge with that real hostname as SNI: Cloudflare will not
+        // complete a handshake without one, and passing the bare IP (as this
+        // used to) gave every fallback result a 0% pass rate, so the fallback
+        // could never return anything.
+        val fallbackSni = HashMap<String, String>()
         if (healthy.isEmpty() && effectiveCfg.fallbackToDomains && effectiveCfg.fallbackDomains.isNotEmpty()) {
             log("No results in range scan. Attempting open-site fallback...")
             send(ScanProgress(phase = ScanPhase.RESOLVING, elapsedMs = elapsed(), usingFallback = true, latencyTrace = snapshotTrace(latencyTrace), logs = snapshotLogs()))
@@ -189,7 +209,10 @@ class ScanEngine(
             if (fbHosts.isNotEmpty()) {
                 usingFallback = true
                 val fbTasks = ArrayList<ProbeTask>(fbHosts.size * ports.size)
-                for (h in fbHosts) for (port in ports) fbTasks.add(ProbeTask(h.ip, port, h.domain))
+                for (h in fbHosts) {
+                    fallbackSni.putIfAbsent(h.ip, h.domain)
+                    for (port in ports) fbTasks.add(ProbeTask(h.ip, port, h.domain))
+                }
                 grandTotal += fbTasks.size
                 log("Phase 1b: Probing ${fbTasks.size} domain-derived edges")
                 runProbePhase(
@@ -239,7 +262,7 @@ class ScanEngine(
                     val samples = ArrayList<Long>()
                     repeat(stabilityCount) {
                         rateLimiter?.acquire()
-                        val check = prober.probe(r.ip, r.port, if (usingFallback) r.ip else null)
+                        val check = prober.probe(r.ip, r.port, fallbackSni[r.ip])
                         if (check.healthy) {
                             success++
                             samples.addAll(check.latenciesMs)
@@ -294,6 +317,8 @@ class ScanEngine(
 
     private companion object {
         const val TRACE_CAP = 72
+        val LOG_TIME_FORMATTER: DateTimeFormatter =
+            DateTimeFormatter.ofPattern("HH:mm:ss", Locale.US)
     }
 
     data class ProbeTask(val ip: String, val port: Int, val sni: String? = null)
@@ -361,8 +386,9 @@ class ScanEngine(
                         val now = System.currentTimeMillis()
 
                         // Periodic snapshot saving every 20 seconds
-                        if (now - lastSnapshotSave.get() >= 20_000) {
-                            if (lastSnapshotSave.compareAndSet(lastSnapshotSave.get(), now)) {
+                        val prev = lastSnapshotSave.get()
+                        if (now - prev >= 20_000) {
+                            if (lastSnapshotSave.compareAndSet(prev, now)) {
                                 val remainingStart = taskIndex.get().coerceAtMost(taskList.size)
                                 val remaining = taskList.subList(remainingStart, taskList.size).map { it.ip to it.port }
                                 ScanStateStore.save(
@@ -490,27 +516,21 @@ class ScanEngine(
 
     /**
      * Rate limiter for Gentle mode: strictly enforces max permits per second
-     * across all concurrent workers without blocking threads.
+     * across all concurrent workers using monotonic GCRA without drift.
      */
-    class RateLimiter(private val ratePerSec: Double) {
+    class RateLimiter(ratePerSec: Double) {
         private val mutex = Mutex()
-        private var lastTime = System.nanoTime()
-        private var permits = ratePerSec
+        private val intervalNs = (1_000_000_000.0 / ratePerSec).toLong().coerceAtLeast(1L)
+        private var nextSlotNs = System.nanoTime()
 
         suspend fun acquire() {
             var waitMs = 0L
             mutex.withLock {
                 val now = System.nanoTime()
-                val elapsedSec = (now - lastTime) / 1_000_000_000.0
-                lastTime = now
-                permits = (permits + elapsedSec * ratePerSec).coerceAtMost(ratePerSec)
-                if (permits < 1.0) {
-                    val waitSec = (1.0 - permits) / ratePerSec
-                    waitMs = (waitSec * 1000).toLong().coerceAtLeast(1)
-                    permits = 0.0
-                    lastTime = now + waitMs * 1_000_000
-                } else {
-                    permits -= 1.0
+                nextSlotNs = maxOf(now, nextSlotNs) + intervalNs
+                val delayNs = nextSlotNs - now - intervalNs
+                if (delayNs > 0) {
+                    waitMs = delayNs / 1_000_000
                 }
             }
             if (waitMs > 0) kotlinx.coroutines.delay(waitMs)

@@ -3,6 +3,7 @@ package com.ahoura.asha_scanner_ip.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,11 +20,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ahoura.asha_scanner_ip.ui.ScanViewModel
@@ -41,7 +43,7 @@ import com.ahoura.asha_scanner_ip.ui.theme.monoFamily
 
 @Composable
 fun CustomScanScreen(vm: ScanViewModel, onBack: () -> Unit, onStart: () -> Unit) {
-    val state by vm.state.collectAsState()
+    val state by vm.state.collectAsStateWithLifecycle()
     val cfg = state.scanConfig
     val s = LocalStrings.current
     val lang = LocalLang.current
@@ -53,6 +55,41 @@ fun CustomScanScreen(vm: ScanViewModel, onBack: () -> Unit, onStart: () -> Unit)
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             ScanSettings(vm = vm, cfg = cfg, showAdvancedDefault = true)
+
+            // Multi-CDN Provider Selector (Soldier-Client)
+            SectionLabel(s.cdnProviderTitle)
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                com.ahoura.asha_scanner_ip.core.ipsrc.CdnProvider.entries.forEach { provider ->
+                    val isSelected = cfg.sniOverride.equals(provider.defaultSni, ignoreCase = true) &&
+                        cfg.extraCidrs == provider.ranges
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (isSelected) Accent.copy(alpha = 0.16f) else SurfaceC)
+                            .border(
+                                if (isSelected) 1.dp else 0.5.dp,
+                                if (isSelected) Accent else BorderC,
+                                RoundedCornerShape(6.dp)
+                            )
+                            .clickable { vm.selectCdnProvider(provider) }
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = provider.displayName,
+                            color = Accent,
+                            fontFamily = monoFamily(lang),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
 
             CyberSectionHeader(s.loadIsp)
             Row(

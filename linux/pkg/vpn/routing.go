@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"strings"
 )
 
 const DefaultTunDevice = "asha0"
@@ -32,11 +33,22 @@ func validateExecArgs(bin string, args []string) error {
 // DefaultSocksPort is the local SOCKS port the custom-profile path uses.
 const DefaultSocksPort = 10808
 
+// installedHelper is the root-owned copy that `make install` puts in place and
+// that the sudoers rule authorises.
+const installedHelper = "/usr/local/bin/asha-net-helper"
+
+// Version is the Linux desktop build version, surfaced by /api/vpn/status so
+// users can verify they are running a build with the current fixes.
+const Version = "0.8.10"
+
 // executeHelper executes asha-net-helper with privilege elevation if needed.
 func executeHelper(args ...string) error {
 	helperBin := FindBinary("asha-net-helper")
 	if helperBin == "" {
 		helperBin = "/usr/local/bin/asha-net-helper"
+	}
+	if err := validateExecArgs(helperBin, args); err != nil {
+		return err
 	}
 
 	// 1. Direct execution (if running as root or already privileged)
@@ -49,24 +61,45 @@ func executeHelper(args ...string) error {
 		return nil
 	}
 
-	// 2. Try passwordless sudo (succeeds instantly if sudoers rule is installed)
+	// Escalation must run the root-owned installed copy: the sudoers rule
+	// names exactly that path, and a bundled ./bin copy may be writable by
+	// the user, which would make "run it as root" mean "run anything as root".
+	privBin := helperBin
+	if fi, err := os.Stat(installedHelper); err == nil && !fi.IsDir() {
+		privBin = installedHelper
+	}
+
+	// 2. Try passwordless sudo (succeeds instantly if sudoers rule is installed).
+	// exec.Cmd.Args[0] is the program name, so the real arguments start at
+	// index 1 — omitting it silently dropped "-n" (and with it the
+	// non-interactive guarantee).
 	if sudoPath, err := exec.LookPath("sudo"); err == nil {
-		sudoArgs := append([]string{"-n", helperBin}, args...)
+		sudoArgs := append([]string{sudoPath, "-n", privBin}, args...)
 		// #nosec G204 — fixed sudo path, args whitelisted above
 		cmd := &exec.Cmd{Path: sudoPath, Args: sudoArgs}
-		if _, err := cmd.CombinedOutput(); err == nil {
+		out, err := cmd.CombinedOutput()
+		if err == nil {
 			return nil
+		}
+		text := string(out)
+		if !strings.Contains(text, "password is required") && !strings.Contains(text, "not allowed") &&
+			!strings.Contains(text, "may not run sudo") && strings.Contains(text, "asha-net-helper:") {
+			// sudo let us in and the helper itself refused: report that
+			// instead of popping a polkit prompt for the same refusal.
+			return fmt.Errorf("%s failed: %s", args[0], strings.TrimSpace(text))
 		}
 	}
 
 	// 3. Try pkexec with GUI polkit agent
 	if pkexecPath, err := exec.LookPath("pkexec"); err == nil {
-		pkArgs := append([]string{helperBin}, args...)
+		pkArgs := append([]string{pkexecPath, privBin}, args...)
 		// #nosec G204 — fixed pkexec path, args whitelisted above
 		cmd := &exec.Cmd{Path: pkexecPath, Args: pkArgs}
 		cmd.Env = os.Environ()
-		if _, err := cmd.CombinedOutput(); err == nil {
+		if out, err := cmd.CombinedOutput(); err == nil {
 			return nil
+		} else if strings.Contains(string(out), "asha-net-helper:") {
+			return fmt.Errorf("%s failed: %s", args[0], strings.TrimSpace(string(out)))
 		}
 	}
 

@@ -12,7 +12,7 @@ import org.json.JSONObject
 data class AntiDpiConfig(
     val enabled: Boolean = true,
     val finalmask: String = DEFAULT_FINALMASK,
-    val fingerprint: String = "unsafe",
+    val fingerprint: String = "chrome",
     val alpn: String = "http/1.1",
     val cipherSuites: String = DEFAULT_CIPHERS,
 ) {
