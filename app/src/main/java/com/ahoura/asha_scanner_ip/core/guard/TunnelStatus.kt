@@ -34,18 +34,23 @@ object TunnelStatus {
     var isProxyMode: Boolean = false
         internal set
 
-    /** True when either data path is up: Rust core (proxy/other protocols) or tun2socks (VPN). */
-    fun isActive(): Boolean = NativeCore.isRunning() || Tun2SocksManager.isRunning || isProxyMode
+    /** True when either data path is up: Rust core, Aether CLI, Lantern, TunEngine (Hev/Zeptun/BadVPN), or proxy mode. */
+    fun isActive(): Boolean =
+        NativeCore.isRunning() ||
+            com.ahoura.asha_scanner_ip.core.aether.AetherCliProcessManager.isRunning ||
+            LanternEngine.isSessionActive ||
+            TunEngineManager.isRunningAny ||
+            isProxyMode
 
     /**
-     * True when the whole device is being routed through tun2socks.
+     * True when the whole device is being routed through TunEngine (Hev or BadVPN).
      *
      * Deliberately NOT true in proxy mode — that is the entire distinction the
      * setting exists to make, and anything asking this question wants the honest
      * answer (e.g. the header's "all apps protected" claim).
      */
     val isWholeDeviceRouting: Boolean
-        get() = Tun2SocksManager.isRunning
+        get() = TunEngineManager.isRunningAny
 
     /**
      * True while the Rust core is driving an Android TUN directly.

@@ -66,7 +66,10 @@ object AppBackupManager {
         return root.toString(2)
     }
 
+    const val MAX_BACKUP_CHARS = 16 * 1024 * 1024
+
     fun parseFromJson(text: String): BackupSnapshot? {
+        if (text.length > MAX_BACKUP_CHARS) return null
         val trimmed = text.trim()
         if (!trimmed.startsWith("{") || !trimmed.contains("\"$MARKER_KEY\"")) return null
         return runCatching {

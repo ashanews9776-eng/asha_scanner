@@ -104,6 +104,7 @@ import com.ahoura.asha_scanner_ip.ui.components.LivePathButton
 import com.ahoura.asha_scanner_ip.ui.components.LivePathDialog
 import com.ahoura.asha_scanner_ip.ui.components.QrScannerSheet
 import com.ahoura.asha_scanner_ip.ui.components.LiveTelemetryBottomSheet
+import com.ahoura.asha_scanner_ip.ui.components.MasqueSniBottomSheet
 import com.ahoura.asha_scanner_ip.ui.components.CyberHaptics
 import com.ahoura.asha_scanner_ip.ui.components.CyberTrafficHopHud
 import com.ahoura.asha_scanner_ip.ui.components.CyberTrafficOscilloscope
@@ -203,6 +204,27 @@ fun VpnScreen(
     var geoInfo by remember { mutableStateOf<GeoInfo?>(null) }
 
     val vpnStats by vm.vpnStats.collectAsStateWithLifecycle()
+
+    // ZedSecure e11b67e + 2c99f0b: clear stale exit flag on state transitions and
+    // automatically refresh exit location through the active tunnel SOCKS port once connected.
+    LaunchedEffect(vpnStats.status, vpnStats.transport, vpnStats.activeProfile?.id) {
+        if (vpnStats.status == VpnStatus.DISCONNECTED ||
+            vpnStats.status == VpnStatus.CONNECTING ||
+            vpnStats.status == VpnStatus.ERROR
+        ) {
+            geoInfo = null
+            checkingGeo = false
+        } else if (vpnStats.status == VpnStatus.CONNECTED) {
+            geoInfo = null
+            val socks = VpnManager.activeSocksPort(context)
+            if (socks != null) {
+                checkingGeo = true
+                kotlinx.coroutines.delay(900L)
+                geoInfo = GeoLookup.lookup(socks)
+                checkingGeo = false
+            }
+        }
+    }
     val activeProfile by vm.activeProfile.collectAsStateWithLifecycle(initialValue = null)
     val bypassIr by vm.vpnBypassIr.collectAsStateWithLifecycle(initialValue = true)
     val bestScannedIps = vm.state.collectAsStateWithLifecycle().value.progress.best.filter { it.healthy }
@@ -219,6 +241,18 @@ fun VpnScreen(
     val chainOuterModeTor by vm.chainOuterModeTor.collectAsStateWithLifecycle()
     val killSwitch by vm.killSwitch.collectAsStateWithLifecycle()
     val masqueTransport by vm.masqueTransport.collectAsStateWithLifecycle()
+    val masqueSni by vm.masqueSni.collectAsStateWithLifecycle()
+    val tunEngine by vm.tunEngine.collectAsStateWithLifecycle()
+    val iranBypass by vm.iranBypass.collectAsStateWithLifecycle()
+    val mtuAutoScan by vm.mtuAutoScan.collectAsStateWithLifecycle()
+    val psiphonMode by vm.psiphonMode.collectAsStateWithLifecycle()
+    val psiphonCdnIps by vm.psiphonCdnIps.collectAsStateWithLifecycle()
+    val psiphonCdnSni by vm.psiphonCdnSni.collectAsStateWithLifecycle()
+    val lanternPool by vm.lanternPool.collectAsStateWithLifecycle()
+    val lanternDnsRegion by vm.lanternDnsRegion.collectAsStateWithLifecycle()
+    val shardDelayTesting by vm.shardDelayTesting.collectAsStateWithLifecycle()
+    val shardDelayProgress by vm.shardDelayProgress.collectAsStateWithLifecycle()
+    val shardDelaySummary by vm.shardDelaySummary.collectAsStateWithLifecycle()
     val upstreamProxy by vm.upstreamProxy.collectAsStateWithLifecycle()
 
     val sniSpoofEnabled by vm.sniSpoofEnabled.collectAsStateWithLifecycle()
@@ -241,6 +275,7 @@ fun VpnScreen(
     var showTorCountryDialog by remember { mutableStateOf(false) }
     var showLivePathDialog by remember { mutableStateOf(false) }
     var showTelemetrySheet by remember { mutableStateOf(false) }
+    var showMasqueSniSheet by remember { mutableStateOf(false) }
     var pendingConnect by remember { mutableStateOf(false) }
 
     val quicBlock by vm.guardQuicBlock.collectAsStateWithLifecycle()
@@ -353,7 +388,14 @@ fun VpnScreen(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Filled.Lock, null, tint = OrangeC, modifier = Modifier.size(14.dp))
                             Spacer(Modifier.size(4.dp))
-                            Text("Vault", color = TextPrimaryC, fontFamily = bodyFamily(lang), fontWeight = FontWeight.SemiBold, fontSize = 11.sp)
+                            Text(
+                                if (fa) "گاوصندوق" else "Vault",
+                                color = TextPrimaryC,
+                                fontFamily = bodyFamily(lang),
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                            )
                         }
                     }
 
@@ -410,6 +452,11 @@ fun VpnScreen(
 
             // ---- Mode Selector (Smart Auto vs Manual Protocols) ----
             var isSmartMode by remember { mutableStateOf(selectedTransport in listOf("pow", "masque", "shard")) }
+            LaunchedEffect(selectedTransport) {
+                if (selectedTransport !in listOf("pow", "masque", "shard")) {
+                    isSmartMode = false
+                }
+            }
 
             SegmentedModeSelector(
                 options = listOf(
@@ -524,6 +571,47 @@ fun VpnScreen(
                                 fontSize = 12.sp,
                                 lineHeight = 17.sp,
                             )
+                            if (selectedTransport == "masque") {
+                                Spacer(Modifier.height(8.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    listOf("h2" to "HTTP/2 (TCP)", "h3" to "HTTP/3 (QUIC)").forEach { (mode, lbl) ->
+                                        val sel = masqueTransport == mode
+                                        Box(
+                                            Modifier
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(if (sel) BlueC.copy(alpha = 0.18f) else SurfaceC)
+                                                .border(1.dp, if (sel) BlueC else BorderC, RoundedCornerShape(8.dp))
+                                                .clickable { vm.setMasqueTransport(mode) }
+                                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                                        ) {
+                                            Text(
+                                                text = lbl,
+                                                color = if (sel) BlueC else TextSecondaryC,
+                                                fontFamily = ShareTechMono,
+                                                fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                                                fontSize = 10.sp,
+                                            )
+                                        }
+                                    }
+                                }
+                                Spacer(Modifier.height(6.dp))
+                                Box(
+                                    Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(AccentMuted)
+                                        .border(1.dp, AccentBorder, RoundedCornerShape(8.dp))
+                                        .clickable { showMasqueSniSheet = true }
+                                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                                ) {
+                                    Text(
+                                        text = "SNI: $masqueSni ▾",
+                                        color = Accent,
+                                        fontFamily = ShareTechMono,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 10.sp,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -534,6 +622,7 @@ fun VpnScreen(
                     "aether24" to s.transportAether24,
                     "masque" to s.transportMasque,
                     "wom" to s.transportWom,
+                    "lantern" to s.transportLantern,
                     "wireguard" to s.transportWireguard,
                     "gool" to s.transportGool,
                     "psiphon" to s.transportPsiphon,
@@ -612,15 +701,23 @@ fun VpnScreen(
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 13.sp,
                                 maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                             )
+                            val savedList by vm.savedProfiles.collectAsStateWithLifecycle(initialValue = emptyList())
+                            val activeRelay = activeProfile?.chainViaProfileId?.let { rid ->
+                                savedList.firstOrNull { it.id == rid }?.name
+                            }
                             Text(
                                 text = activeProfile?.let {
-                                    "${it.proxy.protocol.scheme.uppercase()} · ${it.cleanIp?.ifBlank { null } ?: it.proxy.address}"
+                                    val addr = it.displayAddress.ifBlank { it.targetAddress }
+                                    val base = if (addr.isNotBlank()) "${it.proxy.protocol.displayTag} · $addr" else it.proxy.protocol.displayTag
+                                    if (!activeRelay.isNullOrBlank()) "$base  ⛓ $activeRelay" else base
                                 } ?: (if (fa) "برای افزودن یا انتخاب کانفیگ ضربه بزنید" else "Tap to add or select a proxy config"),
                                 color = TextSecondaryC,
                                 fontFamily = if (activeProfile != null) ShareTechMono else bodyFamily(lang),
                                 fontSize = 11.sp,
                                 maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                             )
                         }
                         Pill(
@@ -854,42 +951,44 @@ fun VpnScreen(
                 }
             }
 
-            // ---- Everyday Essential Controls: Exit Location & Domestic Bypass ----
+            // ---- Everyday Essential Controls: Exit Location (where applicable), Domestic Bypass & Routing Rules ----
             CyberCard(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    // Exit Country Picker
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                if (selectedTransport == "tor") showTorCountryDialog = true
-                                else showPsiphonCountryDialog = true
-                            },
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                Modifier
-                                    .size(36.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(BlueC.copy(alpha = 0.12f)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(Icons.Filled.Place, null, tint = BlueC, modifier = Modifier.size(18.dp))
+                    // Exit Country Picker — only shown for transports that support egress country selection (PoW, Psiphon, Tor)
+                    if (selectedTransport in listOf("pow", "psiphon", "tor")) {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    if (selectedTransport == "tor") showTorCountryDialog = true
+                                    else showPsiphonCountryDialog = true
+                                },
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    Modifier
+                                        .size(36.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(BlueC.copy(alpha = 0.12f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(Icons.Filled.Place, null, tint = BlueC, modifier = Modifier.size(18.dp))
+                                }
+                                Spacer(Modifier.width(10.dp))
+                                Column {
+                                    Text(s.exitLocation, color = TextPrimaryC, fontFamily = displayFamily(lang), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    val currentRegion = if (selectedTransport == "tor") torRegion else psiphonRegion
+                                    val regionName = if (currentRegion == "auto") s.autoCountry else if (selectedTransport == "tor") TorRegions.label(currentRegion) else PsiphonRegions.label(currentRegion)
+                                    Text(regionName, color = BlueC, fontFamily = if (fa) Vazirmatn else ShareTechMono, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                }
                             }
-                            Spacer(Modifier.width(10.dp))
-                            Column {
-                                Text(s.exitLocation, color = TextPrimaryC, fontFamily = displayFamily(lang), fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                val currentRegion = if (selectedTransport == "tor") torRegion else psiphonRegion
-                                val regionName = if (currentRegion == "auto") s.autoCountry else PsiphonRegions.label(currentRegion)
-                                Text(regionName, color = BlueC, fontFamily = if (fa) Vazirmatn else ShareTechMono, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                            }
+                            Pill((if (selectedTransport == "tor") torRegion else psiphonRegion).uppercase())
                         }
-                        Pill((if (selectedTransport == "tor") torRegion else psiphonRegion).uppercase())
-                    }
 
-                    HorizontalDivider(color = BorderC.copy(alpha = 0.5f), thickness = 0.5.dp)
+                        HorizontalDivider(color = BorderC.copy(alpha = 0.5f), thickness = 0.5.dp)
+                    }
 
                     // Domestic Iran Bypass Toggle
                     Row(
@@ -1062,6 +1161,31 @@ fun VpnScreen(
                                     )
                                 }
                             }
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(AccentMuted)
+                                    .border(0.5.dp, AccentBorder, RoundedCornerShape(6.dp))
+                                    .clickable { showMasqueSniSheet = true }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = "${s.masqueSniLabel}: $masqueSni",
+                                    color = Accent,
+                                    fontFamily = ShareTechMono,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    text = if (fa) "تغییر / تست ▾" else "Change / Test ▾",
+                                    color = TextSecondaryC,
+                                    fontFamily = if (fa) Vazirmatn else ShareTechMono,
+                                    fontSize = 10.sp,
+                                )
+                            }
                         }
                     }
                 }
@@ -1097,6 +1221,31 @@ fun VpnScreen(
                                 fontSize = 10.sp,
                                 lineHeight = 14.sp,
                             )
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(AccentMuted)
+                                    .border(0.5.dp, AccentBorder, RoundedCornerShape(6.dp))
+                                    .clickable { showMasqueSniSheet = true }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = "${s.masqueSniLabel}: $masqueSni",
+                                    color = Accent,
+                                    fontFamily = ShareTechMono,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    text = if (fa) "تغییر / تست ▾" else "Change / Test ▾",
+                                    color = TextSecondaryC,
+                                    fontFamily = if (fa) Vazirmatn else ShareTechMono,
+                                    fontSize = 10.sp,
+                                )
+                            }
                         }
                     }
                 }
@@ -1188,10 +1337,174 @@ fun VpnScreen(
                     }
                 }
 
+                "lantern" -> {
+                    SectionLabel(s.transportLantern)
+                    CyberCard(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Filled.Shield, null, tint = Accent, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Column {
+                                    Text(
+                                        s.transportLantern,
+                                        color = TextPrimaryC,
+                                        fontFamily = displayFamily(lang),
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    Text(
+                                        "Radiance Official Engine",
+                                        color = TextSecondaryC,
+                                        fontFamily = ShareTechMono,
+                                        fontSize = 10.sp,
+                                    )
+                                }
+                            }
+                            Text(
+                                s.lanternDesc,
+                                color = TextMutedC,
+                                fontFamily = if (fa) Vazirmatn else ShareTechMono,
+                                fontSize = 10.sp,
+                                lineHeight = 14.sp,
+                            )
+                            val lanternAvail = remember {
+                                com.ahoura.asha_scanner_ip.core.guard.LanternEngine.isAvailable(context)
+                            }
+                            if (!lanternAvail) {
+                                Text(
+                                    s.lanternArm64Only,
+                                    color = OrangeC,
+                                    fontFamily = if (fa) Vazirmatn else ShareTechMono,
+                                    fontSize = 10.sp,
+                                )
+                            } else {
+                                // Server Pool: Iran vs Global
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(s.lanternPoolTitle, color = Accent, fontFamily = displayFamily(lang), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        listOf("iran" to s.lanternPoolIran, "global" to s.lanternPoolGlobal).forEach { (key, label) ->
+                                            val sel = lanternPool == key
+                                            Box(
+                                                Modifier
+                                                    .weight(1f)
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(if (sel) AccentMuted else SurfaceC)
+                                                    .border(0.5.dp, if (sel) AccentBorder else BorderC, RoundedCornerShape(6.dp))
+                                                    .clickable { vm.setLanternPool(key) }
+                                                    .padding(vertical = 8.dp),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Text(
+                                                    label,
+                                                    color = if (sel) Accent else TextSecondaryC,
+                                                    fontFamily = if (fa) Vazirmatn else ShareTechMono,
+                                                    fontSize = 10.sp,
+                                                    fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Direct DNS Region: Iran (AliDNS) / Auto / Global
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(s.lanternDnsTitle, color = Accent, fontFamily = displayFamily(lang), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        listOf(
+                                            "iran" to s.lanternDnsIran,
+                                            "auto" to s.lanternDnsAuto,
+                                            "international" to s.lanternDnsGlobal,
+                                        ).forEach { (key, label) ->
+                                            val sel = lanternDnsRegion == key
+                                            Box(
+                                                Modifier
+                                                    .weight(1f)
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(if (sel) AccentMuted else SurfaceC)
+                                                    .border(0.5.dp, if (sel) AccentBorder else BorderC, RoundedCornerShape(6.dp))
+                                                    .clickable { vm.setLanternDnsRegion(key) }
+                                                    .padding(vertical = 7.dp),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Text(
+                                                    label,
+                                                    color = if (sel) Accent else TextSecondaryC,
+                                                    fontFamily = if (fa) Vazirmatn else ShareTechMono,
+                                                    fontSize = 10.sp,
+                                                    fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 "psiphon" -> {
                     SectionLabel(s.transportPsiphon)
                     CyberCard(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            // Psiphon Connection Mode: Auto Ladder vs CDN Fronting (MSN-GUARD v3.5)
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(s.psiphonModeTitle, color = Accent, fontFamily = displayFamily(lang), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    listOf(
+                                        CoreConfig.PSIPHON_MODE_AUTO to s.psiphonModeAuto,
+                                        CoreConfig.PSIPHON_MODE_CDN to s.psiphonModeCdn,
+                                    ).forEach { (key, label) ->
+                                        val sel = psiphonMode == key
+                                        Box(
+                                            Modifier
+                                                .weight(1f)
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(if (sel) AccentMuted else SurfaceC)
+                                                .border(0.5.dp, if (sel) AccentBorder else BorderC, RoundedCornerShape(6.dp))
+                                                .clickable { vm.setPsiphonMode(key) }
+                                                .padding(vertical = 8.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                label,
+                                                color = if (sel) Accent else TextSecondaryC,
+                                                fontFamily = if (fa) Vazirmatn else ShareTechMono,
+                                                fontSize = 10.sp,
+                                                fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
+                                            )
+                                        }
+                                    }
+                                }
+                                if (psiphonMode == CoreConfig.PSIPHON_MODE_CDN) {
+                                    androidx.compose.material3.OutlinedTextField(
+                                        value = psiphonCdnIps,
+                                        onValueChange = { vm.setPsiphonCdnIps(it) },
+                                        singleLine = true,
+                                        placeholder = { Text(s.psiphonCdnIpsHint, color = TextMutedC, fontSize = 10.sp) },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        textStyle = androidx.compose.ui.text.TextStyle(
+                                            color = TextPrimaryC,
+                                            fontFamily = ShareTechMono,
+                                            fontSize = 11.sp,
+                                        ),
+                                    )
+                                    androidx.compose.material3.OutlinedTextField(
+                                        value = psiphonCdnSni,
+                                        onValueChange = { vm.setPsiphonCdnSni(it) },
+                                        singleLine = true,
+                                        placeholder = { Text(s.psiphonCdnSniHint, color = TextMutedC, fontSize = 10.sp) },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        textStyle = androidx.compose.ui.text.TextStyle(
+                                            color = TextPrimaryC,
+                                            fontFamily = ShareTechMono,
+                                            fontSize = 11.sp,
+                                        ),
+                                    )
+                                }
+                            }
+
+                            HorizontalDivider(color = BorderC, thickness = 0.5.dp)
+
                             // Chained toggle
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
@@ -1275,6 +1588,7 @@ fun VpnScreen(
                                     listOf(
                                         "auto" to "Auto",
                                         "direct" to "Direct",
+                                        "webtunnel" to "WebTunnel",
                                         "meek" to "Meek",
                                         "obfs4" to "obfs4",
                                         "snowflake" to "Snowflake",
@@ -1401,6 +1715,42 @@ fun VpnScreen(
                                 fontSize = 10.sp,
                                 lineHeight = 14.sp
                             )
+                            Spacer(Modifier.height(8.dp))
+                            Button(
+                                onClick = { vm.testShardRealDelay() },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (shardDelayTesting) RedC.copy(alpha = 0.2f) else BlueC.copy(alpha = 0.2f),
+                                ),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.fillMaxWidth().height(36.dp),
+                            ) {
+                                Text(
+                                    text = if (shardDelayTesting) {
+                                        val prog = shardDelayProgress
+                                        if (prog != null) String.format(s.shardTestingDelay, prog.first, prog.second)
+                                        else s.shardTestDelayBtn
+                                    } else {
+                                        s.shardTestDelayBtn
+                                    },
+                                    color = if (shardDelayTesting) RedC else BlueC,
+                                    fontFamily = if (fa) Vazirmatn else ShareTechMono,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                            shardDelaySummary?.let { (alive, total, fastest) ->
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = if (alive > 0 && fastest > 0) {
+                                        String.format(s.shardTestDelayResult, alive, total, fastest)
+                                    } else {
+                                        if (fa) "۰ از $total نود پاسخ داد" else "0/$total nodes responded"
+                                    },
+                                    color = if (alive > 0) Accent else RedC,
+                                    fontFamily = if (fa) Vazirmatn else ShareTechMono,
+                                    fontSize = 10.sp,
+                                )
+                            }
                         }
                     }
                 }
@@ -2150,6 +2500,63 @@ fun VpnScreen(
                         }
                         CyberToggle(checked = dnsSinkhole, onChange = { vm.setGuardDnsSinkhole(it) })
                     }
+
+                    HorizontalDivider(color = BorderC, thickness = 0.5.dp)
+
+                    // TUN Routing Engine (Hev vs Zeptun vs BadVPN Legacy — MSN-GUARD v3.5)
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(s.tunEngineTitle, color = Accent, fontFamily = displayFamily(lang), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Text(s.tunEngineDesc, color = TextSecondaryC, fontFamily = if (fa) Vazirmatn else ShareTechMono, fontSize = 10.sp)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(
+                                com.ahoura.asha_scanner_ip.core.guard.TunEnginePref.HEV to s.tunEngineHev,
+                                com.ahoura.asha_scanner_ip.core.guard.TunEnginePref.ZEPTUN to s.tunEngineZeptun,
+                                com.ahoura.asha_scanner_ip.core.guard.TunEnginePref.LEGACY to s.tunEngineLegacy,
+                            ).forEach { (key, label) ->
+                                val sel = tunEngine == key
+                                Box(
+                                    Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(if (sel) AccentMuted else SurfaceC)
+                                        .border(0.5.dp, if (sel) AccentBorder else BorderC, RoundedCornerShape(6.dp))
+                                        .clickable { vm.setTunEngine(key) }
+                                        .padding(vertical = 8.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = label,
+                                        color = if (sel) Accent else TextSecondaryC,
+                                        fontFamily = if (fa) Vazirmatn else ShareTechMono,
+                                        fontSize = 10.sp,
+                                        fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = BorderC, thickness = 0.5.dp)
+
+                    // Direct Iran Bypass (Android 13+ IPv4 + IPv6 CIDRs)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(s.iranBypassTitle, color = Accent, fontFamily = displayFamily(lang), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Text(s.iranBypassDesc, color = TextSecondaryC, fontFamily = if (fa) Vazirmatn else ShareTechMono, fontSize = 10.sp)
+                        }
+                        CyberToggle(checked = iranBypass, onChange = { vm.setIranBypass(it) })
+                    }
+
+                    HorizontalDivider(color = BorderC, thickness = 0.5.dp)
+
+                    // Auto-Scan MTU on Connect
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(s.mtuAutoScanTitle, color = Accent, fontFamily = displayFamily(lang), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Text(s.mtuAutoScanDesc, color = TextSecondaryC, fontFamily = if (fa) Vazirmatn else ShareTechMono, fontSize = 10.sp)
+                        }
+                        CyberToggle(checked = mtuAutoScan, onChange = { vm.setMtuAutoScan(it) })
+                    }
                 }
             }
                 }
@@ -2331,6 +2738,15 @@ fun VpnScreen(
                 vpnStats = vpnStats,
                 selectedTransport = selectedTransport,
                 onDismiss = { showTelemetrySheet = false }
+            )
+        }
+
+        // Floating MASQUE SNI Picker & Tester BottomSheet
+        if (showMasqueSniSheet) {
+            MasqueSniBottomSheet(
+                currentSni = masqueSni,
+                onSelectSni = { vm.setMasqueSni(it) },
+                onDismiss = { showMasqueSniSheet = false },
             )
         }
     }
@@ -2993,9 +3409,10 @@ fun ConnectionStepsCard(
     val badgeLabel = stepsStatus.outerLabel.ifBlank {
         when (transportLabel.ifBlank { "pow" }) {
             "pow" -> "PoW"
-            "aether24" -> "Aether v2.4"
+            "aether24" -> "Aether v2.5"
             "masque" -> "MASQUE"
             "wom" -> "WOM"
+            "lantern" -> "Lantern"
             "wireguard" -> "WireGuard"
             "gool" -> "WARP-on-WARP"
             "psiphon" -> "Psiphon"
@@ -3224,7 +3641,7 @@ private fun ConnectionStepRow(row: StepDisplayRow, fa: Boolean, lang: Lang) {
 }
 
 /**
- * Settings card for the Aether v2.4.0 CLI transport. Every field round-trips
+ * Settings card for the Aether CLI transport (v2.5.0). Every field round-trips
  * through one JSON blob in SettingsStore; empty optional fields emit no CLI
  * flag at all (see AetherCliConfig).
  */
@@ -3270,7 +3687,7 @@ private fun Aether24SettingsCard(
                 color = TextMutedC, fontFamily = ShareTechMono, fontSize = 9.sp,
             )
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf("wireguard", "masque", "gool", "mim").forEach { p ->
+                listOf("wireguard", "masque", "wom", "gool", "mim").forEach { p ->
                     val selected = field("protocol").ifBlank { "wireguard" } == p
                     Box(
                         Modifier
@@ -3288,14 +3705,62 @@ private fun Aether24SettingsCard(
                 }
             }
 
-            KvInput("MASQUE SNI", field("masqueSni"), { update("masqueSni", it) }, placeholder = "www.cloudflare.com")
+            // ── Aether v2.5.0: exit country, NAT64, opener ──
+            val proto = field("protocol").ifBlank { "wireguard" }
+            val http3Family = proto in listOf("masque", "wom", "mim")
+            if (http3Family) {
+                // --handshake-via: a country starts the bundled Psiphon there;
+                // a socks5:// or http:// URL uses that proxy instead.
+                val via = field("handshakeVia")
+                Text(s.aether24ExitVia, color = TextMutedC, fontFamily = if (fa) Vazirmatn else ShareTechMono, fontSize = 9.sp)
+                AetherChipRow(
+                    options = listOf("" to s.aether24Off, "DE" to "🇩🇪 DE"),
+                    current = if (via.equals("DE", ignoreCase = true)) "DE" else if (via.isBlank()) "" else "custom",
+                    onPick = { update("handshakeVia", it) },
+                )
+                KvInput("via", via, { update("handshakeVia", it.trim()) }, placeholder = "DE · socks5://host:port")
+                Text(
+                    s.aether24ExitViaDesc,
+                    color = TextSecondaryC, fontFamily = if (fa) Vazirmatn else ShareTechMono,
+                    fontSize = 9.sp, lineHeight = 13.sp,
+                )
+            }
+            if (proto == "wom") {
+                // --nat64: which public NAT64 WOM's inner WireGuard hop goes
+                // through decides the exit country.
+                val nat64 = field("nat64").ifBlank { "auto" }
+                Text(s.aether24Nat64, color = TextMutedC, fontFamily = if (fa) Vazirmatn else ShareTechMono, fontSize = 9.sp)
+                AetherChipRow(
+                    options = listOf("auto" to "AUTO") +
+                        com.ahoura.asha_scanner_ip.core.aether.AetherCliConfig.NAT64_COUNTRIES.map { it to it } +
+                        listOf("off" to s.aether24Off),
+                    current = nat64.uppercase().let { u -> if (u == "AUTO" || u == "OFF") u.lowercase() else u },
+                    onPick = { update("nat64", it) },
+                )
+                Text(
+                    s.aether24Nat64Desc,
+                    color = TextSecondaryC, fontFamily = if (fa) Vazirmatn else ShareTechMono,
+                    fontSize = 9.sp, lineHeight = 13.sp,
+                )
+            }
+            if (http3Family) {
+                Text(s.aether24Opener, color = TextMutedC, fontFamily = if (fa) Vazirmatn else ShareTechMono, fontSize = 9.sp)
+                AetherChipRow(
+                    options = com.ahoura.asha_scanner_ip.core.aether.AetherCliConfig.OPENERS.map { it to it.uppercase() },
+                    current = field("opener").ifBlank { "auto" },
+                    onPick = { update("opener", it) },
+                )
+            }
+
+            // v2.5.0 accepts a comma list; blank = Aether's own rotation.
+            KvInput("MASQUE SNI", field("masqueSni"), { update("masqueSni", it) }, placeholder = "auto · a.com, b.com")
             KvInput("API address", field("apiAddress"), { update("apiAddress", it) }, placeholder = "api.devices.cloudflare.com")
             KvInput("API host", field("apiHost"), { update("apiHost", it) })
             KvInput("API SNI", field("apiSni"), { update("apiSni", it) })
             KvInput("Upstream proxy", field("upstream"), { update("upstream", it) }, placeholder = "socks5://host:port")
             KvInput("Gateway peer", field("peer"), { update("peer", it) }, placeholder = "162.159.199.238:443")
 
-            // ── Fragmentation (default OFF per v2.4.0) ──
+            // ── Fragmentation (Aether default: off) ──
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     s.aether24Fragment,
@@ -3350,6 +3815,43 @@ private fun Aether24SettingsCard(
                     fontFamily = ShareTechMono, fontSize = 10.sp, modifier = Modifier.weight(1f),
                 )
                 CyberToggle(checked = parsed.optBoolean("tlsVerify", false), onChange = { updateBool("tlsVerify", it) })
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    s.aether24Insecure, color = TextSecondaryC,
+                    fontFamily = if (fa) Vazirmatn else ShareTechMono, fontSize = 10.sp, modifier = Modifier.weight(1f),
+                )
+                CyberToggle(checked = parsed.optBoolean("insecure", false), onChange = { updateBool("insecure", it) })
+            }
+        }
+    }
+}
+
+/** A single-choice chip row for the Aether card. [current] "custom" selects nothing. */
+@Composable
+private fun AetherChipRow(
+    options: List<Pair<String, String>>,
+    current: String,
+    onPick: (String) -> Unit,
+) {
+    Row(
+        Modifier.horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        options.forEach { (value, label) ->
+            val selected = current == value
+            Box(
+                Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(if (selected) Accent.copy(alpha = 0.15f) else SurfaceC)
+                    .border(0.5.dp, if (selected) Accent else BorderC, RoundedCornerShape(4.dp))
+                    .clickable { onPick(value) }
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+            ) {
+                Text(
+                    label, color = if (selected) Accent else TextSecondaryC,
+                    fontFamily = ShareTechMono, fontSize = 10.sp,
+                )
             }
         }
     }

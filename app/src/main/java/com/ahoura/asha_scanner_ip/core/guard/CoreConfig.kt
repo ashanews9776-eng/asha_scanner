@@ -62,6 +62,227 @@ object CoreConfig {
     const val MIM_ARMED_DEFAULT = false
     const val MIM_PROTOCOL = "mim"
 
+    /**
+     * Floating MASQUE SNI (ported from MSN-GUARD v3.5).
+     *
+     * `www.cloudflare.com` is blocked for MASQUE HTTP/2 on Iranian carriers
+     * (especially IR-MCI / Hamrah-e Aval). Defaulting to `chatgpt.com` — with
+     * 30 curated Cloudflare-fronted presets and custom domain support — lets
+     * MASQUE/MIM/WOM connect cleanly across Iranian ISPs.
+     */
+    const val MASQUE_SNI_PREF = "masque_sni"
+    const val MASQUE_SNI_DEFAULT = "chatgpt.com"
+
+    val MASQUE_SNI_PRESETS: List<String> = listOf(
+        "chatgpt.com",
+        "www.chatgpt.com",
+        "chat.openai.com",
+        "ws.chatgpt.com",
+        "android.chat.openai.com",
+        "tcr9i.chat.openai.com",
+        "chess.com",
+        "cloudflareinsights.com",
+        "grok.com",
+        "elsevier.com",
+        "qaraati.ir",
+        "iranva.ir",
+        "app.hubspot.com",
+        "masterwow.ir",
+        "ilovepdf.com",
+        "tgju.org",
+        "hcaptcha.com",
+        "github.com",
+        "sciencedirect.com",
+        "researchgate.net",
+        "hyundai.com",
+        "verizon.com",
+        "scopus.com",
+        "sourceforge.net",
+        "speedtest.net",
+        "npmjs.com",
+        "tandfonline.com",
+        "speedtest.org",
+        "yahoo.com",
+        "www.cloudflare.com",
+    )
+
+    /**
+     * Validates and normalizes a MASQUE TLS SNI domain name matching Aether's
+     * `masque_sni_of`: trims whitespace, drops a single trailing dot, rejects
+     * empty values, IPv4/IPv6 literals, or invalid DNS labels.
+     */
+    fun masqueSniOf(raw: String): String? {
+        val value = raw.trim()
+        if (value.isEmpty()) return null
+        val name = value.removeSuffix(".")
+        if (name.endsWith('.') || isIpv4Literal(name) || !isValidDomainName(name)) return null
+        return name
+    }
+
+    private fun isIpv4Literal(value: String): Boolean {
+        val parts = value.split('.')
+        return parts.size == 4 && parts.all { part ->
+            part.isNotEmpty() && part.length <= 3 && part.all { it in '0'..'9' }
+        }
+    }
+
+    private fun isValidDomainName(value: String): Boolean {
+        if (value.isEmpty() || value.length > 253) return false
+        return value.split('.').all { label ->
+            label.isNotEmpty() && label.length <= 63 && label.all { ch ->
+                ch in 'a'..'z' || ch in 'A'..'Z' || ch in '0'..'9' || ch == '-' || ch == '_'
+            }
+        }
+    }
+
+    fun masqueSni(context: Context): String =
+        masqueSniOf(
+            context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+                .getString(MASQUE_SNI_PREF, MASQUE_SNI_DEFAULT).orEmpty()
+        ) ?: MASQUE_SNI_DEFAULT
+
+    fun setMasqueSni(context: Context, raw: String): Boolean {
+        val valid = masqueSniOf(raw) ?: return false
+        context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+            .edit().putString(MASQUE_SNI_PREF, valid).apply()
+        return true
+    }
+
+    const val IRAN_BYPASS_PREF = "iran_bypass"
+
+    fun iranBypassEnabled(context: Context): Boolean =
+        context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+            .getBoolean(IRAN_BYPASS_PREF, false)
+
+    fun setIranBypassEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+            .edit().putBoolean(IRAN_BYPASS_PREF, enabled).apply()
+    }
+
+    // ── Psiphon CDN Fronting (ported from MSN-GUARD v3.5) ──
+    const val PSIPHON_MODE_PREF = "psiphon_connection_mode"
+    const val PSIPHON_MODE_AUTO = "auto"
+    const val PSIPHON_MODE_CDN = "cdn_fronting"
+    const val PSIPHON_CDN_IPS_PREF = "psiphon_cdn_edge_ips"
+    const val PSIPHON_CDN_SNI_PREF = "psiphon_cdn_sni_hostnames"
+
+    val CDN_EDGE_IPS: List<String> = listOf(
+        "23.215.0.206", "23.215.0.203", "23.212.250.91", "23.212.250.78",
+        "23.12.147.13", "23.12.147.29", "23.73.207.8", "23.73.207.15",
+        "92.123.102.43",
+    )
+
+    val CDN_DEFAULT_VERIFY_NAMES: List<String> = listOf(
+        "a248.e.akamai.net", "a.akamaized.net", "a.akamaized-staging.net",
+        "a.akamaihd.net", "a.akamaihd-staging.net", "www.akamai.com",
+    )
+
+    fun psiphonConnectionMode(context: Context): String {
+        val stored = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+            .getString(PSIPHON_MODE_PREF, PSIPHON_MODE_AUTO)
+            ?.trim().orEmpty().lowercase()
+        return if (stored == PSIPHON_MODE_CDN) PSIPHON_MODE_CDN else PSIPHON_MODE_AUTO
+    }
+
+    fun setPsiphonConnectionMode(context: Context, mode: String) {
+        val normalized = if (mode.trim().equals(PSIPHON_MODE_CDN, ignoreCase = true)) PSIPHON_MODE_CDN else PSIPHON_MODE_AUTO
+        context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+            .edit().putString(PSIPHON_MODE_PREF, normalized).apply()
+    }
+
+    fun isCdnFronting(context: Context): Boolean =
+        psiphonConnectionMode(context) == PSIPHON_MODE_CDN
+
+    fun cdnEdgeIps(context: Context): String =
+        context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+            .getString(PSIPHON_CDN_IPS_PREF, "").orEmpty()
+
+    fun setCdnEdgeIps(context: Context, raw: String) {
+        context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+            .edit().putString(PSIPHON_CDN_IPS_PREF, raw.trim()).apply()
+    }
+
+    fun cdnSniHostnames(context: Context): String =
+        context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+            .getString(PSIPHON_CDN_SNI_PREF, "").orEmpty()
+
+    fun setCdnSniHostnames(context: Context, raw: String) {
+        context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+            .edit().putString(PSIPHON_CDN_SNI_PREF, raw.trim()).apply()
+    }
+
+    fun parseCdnIpList(raw: String): List<String> {
+        val seen = HashSet<String>()
+        return raw.split("[\\s,;]+".toRegex())
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && (isValidIpv4(it) || isValidIpv4Cidr(it)) }
+            .filter { seen.add(it) }
+    }
+
+    fun parseCdnSniList(raw: String): List<String> {
+        val seen = HashSet<String>()
+        return raw.split("[\\s,;]+".toRegex())
+            .map { it.trim().lowercase() }
+            .filter { it.isNotEmpty() && it.contains('.') && !isIpv4Literal(it) && isValidDomainName(it) }
+            .filter { seen.add(it) }
+    }
+
+    private fun isValidIpv4Cidr(value: String): Boolean {
+        val slash = value.indexOf('/')
+        if (slash <= 0) return false
+        val prefix = value.substring(0, slash)
+        val bits = value.substring(slash + 1)
+        return isValidIpv4(prefix) &&
+            bits.isNotEmpty() && bits.length <= 2 &&
+            bits.all { it.isDigit() } && bits.toIntOrNull()?.let { it in 0..32 } == true
+    }
+
+    // ── Lantern (Radiance) settings (ported from MSN-GUARD v3.5) ──
+    const val LANTERN_POOL_PREF = "lantern_server_pool"
+    const val LANTERN_DNS_REGION_PREF = "lantern_dns_region"
+
+    fun lanternPool(context: Context): String {
+        val v = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+            .getString(LANTERN_POOL_PREF, "iran")?.trim()?.lowercase().orEmpty()
+        return if (v == "global") "global" else "iran"
+    }
+
+    fun setLanternPool(context: Context, pool: String) {
+        val v = if (pool.trim().equals("global", ignoreCase = true)) "global" else "iran"
+        context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+            .edit().putString(LANTERN_POOL_PREF, v).apply()
+    }
+
+    fun lanternDnsRegion(context: Context): String {
+        val v = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+            .getString(LANTERN_DNS_REGION_PREF, "iran")?.trim()?.lowercase().orEmpty()
+        return if (v in setOf("iran", "auto", "russia", "international")) v else "iran"
+    }
+
+    fun setLanternDnsRegion(context: Context, region: String) {
+        val v = region.trim().lowercase().takeIf { it in setOf("iran", "auto", "russia", "international") } ?: "iran"
+        context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+            .edit().putString(LANTERN_DNS_REGION_PREF, v).apply()
+    }
+
+    /**
+     * Resolves the effective aethernoize obfuscation profile for [protocol]
+     * (MSN-GUARD v3.5 commit `5c53ce96`: WireGuard/WoW default to `aggressive`,
+     * while MASQUE H2 uses no UDP obfuscation).
+     */
+    fun obfuscationProfileForProtocol(context: Context, protocol: String): String? {
+        val p = protocol.trim().lowercase()
+        if (p in setOf("masque", "mim", "masque-in-masque", "wom", "wg-over-masque")) {
+            return null
+        }
+        val stored = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+            .getString("obfuscation_profile", "")?.trim()?.lowercase().orEmpty()
+        if (stored in setOf("off", "light", "balanced", "aggressive", "firewall", "gfw")) {
+            return stored
+        }
+        return "aggressive"
+    }
+
     fun mimArmed(context: Context): Boolean =
         context.getSharedPreferences("settings", Context.MODE_PRIVATE)
             .getBoolean(MIM_ARMED_PREF, MIM_ARMED_DEFAULT)
@@ -159,19 +380,36 @@ object CoreConfig {
         return if (isIpv6) "[$host]:$targetPort" else "$host:$targetPort"
     }
 
-    /**
-     * Checks whether an IP or endpoint belongs to known Cloudflare WARP/MASQUE Anycast ranges
-     * or is a valid IPv4/IPv6 target address.
-     */
-    fun isWarpEndpoint(raw: String?): Boolean {
-        val host = extractEndpointHost(raw) ?: return false
+    private val WARP_PREFIXES = listOf(
+        "162.159.192.", "162.159.193.", "162.159.195.", "162.159.204.",
+        "162.159.196.", "162.159.197.", "162.159.198.", "162.159.199.",
+        "2606:4700:d0:", "2606:4700:d1:", "2606:4700:"
+    )
 
-        val warpPrefixes = listOf(
-            "162.159.192.", "162.159.193.", "162.159.195.", "162.159.204.",
-            "162.159.196.", "162.159.197.", "162.159.198.", "162.159.199.",
-            "2606:4700:d0:", "2606:4700:d1:", "2606:4700:"
-        )
-        return warpPrefixes.any { host.startsWith(it) }
+    /**
+     * WARP WireGuard-only endpoints (UDP). They are also ordinary Cloudflare
+     * CDN edges — among the most common results of a clean-IP scan in Iran —
+     * and are not MASQUE gateways, so they are accepted only for WireGuard.
+     * Accepting them for every protocol made CDN scan results become the
+     * first MASQUE peers dialled (and the pinned --peer of Aether profiles),
+     * which turned every MASQUE connect into a wait for dead peers.
+     */
+    private val WARP_WIREGUARD_ONLY_PREFIXES = listOf(
+        "188.114.96.", "188.114.97.", "188.114.98.", "188.114.99.",
+    )
+
+    private val WIREGUARD_PROTOCOLS = setOf("wireguard", "wg", "gool", "wow", "warp-in-warp", "wiw")
+
+    /**
+     * Checks whether an IP or endpoint belongs to known Cloudflare WARP/MASQUE
+     * Anycast ranges. With a WireGuard [protocol], the WireGuard-only ranges
+     * count too; with none (or any other protocol) they do not.
+     */
+    fun isWarpEndpoint(raw: String?, protocol: String? = null): Boolean {
+        val host = extractEndpointHost(raw) ?: return false
+        if (WARP_PREFIXES.any { host.startsWith(it) }) return true
+        return protocol?.lowercase() in WIREGUARD_PROTOCOLS &&
+            WARP_WIREGUARD_ONLY_PREFIXES.any { host.startsWith(it) }
     }
 
     /**
@@ -195,8 +433,6 @@ object CoreConfig {
         "162.159.199.2:443",
         "[2606:4700:d0::a29f:c001]:443",
         "[2606:4700:d1::a29f:c101]:443",
-        "188.114.97.1:443",
-        "188.114.96.1:443",
     )
 
     fun ensureCleanH2Peers(context: Context, extraPeers: List<String> = emptyList()) {
@@ -256,6 +492,40 @@ object CoreConfig {
             val arr = json.optJSONArray("peers") ?: return emptyList()
             (0 until arr.length()).map { arr.getString(it) }
         }.getOrDefault(emptyList())
+    }
+
+    /**
+     * Resolves the effective MASQUE transport (`"h2"` or `"h3"`) for [protocol].
+     *
+     * - WOM (`wom` / `wg-over-masque`) always runs over HTTP/2 (`"h2"`).
+     * - If the user explicitly chose `"h2"` or `"h3"`, honor that preference.
+     * - When unset: non-MCI networks default to fast QUIC HTTP/3 (`"h3"`), while
+     *   Hamrah-e-Aval (IR-MCI) automatically selects HTTP/2 (`"h2"`) because MCI
+     *   allows UDP/1701 handshakes through and then silently blackholes data frames.
+     */
+    fun resolveMasqueTransport(context: Context, protocol: String): String {
+        val lower = protocol.lowercase()
+        if (lower in listOf("wom", "wg-over-masque")) return "h2"
+        val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+        if (prefs.contains("default_masque_transport")) {
+            val explicit = prefs.getString("default_masque_transport", "h3")?.trim()?.lowercase()
+            if (explicit == "h2" || explicit == "h3") return explicit
+        }
+        return if (AshaCarrier.isMci(context)) "h2" else "h3"
+    }
+
+    /**
+     * Resolves whether HTTP/2 TLS ClientHello fragmentation should be enabled.
+     *
+     * When unset, defaults OFF on Hamrah-e-Aval (IR-MCI) — whose DPI actively
+     * resets fragmented H2 ClientHellos — and ON for other Iranian carriers.
+     */
+    fun resolveH2Fragmentation(context: Context): Boolean {
+        val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+        if (prefs.contains("h2_fragmentation")) {
+            return prefs.getString("h2_fragmentation", "on")?.trim()?.equals("on", ignoreCase = true) == true
+        }
+        return !AshaCarrier.isMci(context)
     }
 
     fun json(context: Context, protocol: String? = null, cleanIpOverride: String? = null): String =
@@ -352,15 +622,15 @@ object CoreConfig {
             put("ip_scan", text("default_scan", "v4"))
             put("endpoint_cache_path", File(context.filesDir, "uac-pow-masque-cache.json").absolutePath)
             put("endpoint_discovery", text("endpoint_discovery", "cache"))
-            put("masque_transport", text("default_masque_transport", "h3"))
+            put("masque_transport", resolveMasqueTransport(context, effectiveProtocol))
             // A manual peer pins ONE address, and it belongs to whichever transport
             // the user entered it for. If no manual endpoint is entered, prefer
             // any scanned/cached clean IP ONLY if it is actually a known WARP/MASQUE endpoint,
             // so the core dials directly without scanning. Web CDN IPs (104.16.x.x etc.)
             // scanned for VLESS/Trojan must not be forced on native WARP/MASQUE transports.
-            val manual = text("manual_endpoint").takeIf { it.isNotBlank() && isWarpEndpoint(it) }
-            val clean = cleanIpOverride?.trim()?.takeIf { it.isNotBlank() && isWarpEndpoint(it) }
-                ?: text("clean_ip").takeIf { it.isNotBlank() && isWarpEndpoint(it) }
+            val manual = text("manual_endpoint").takeIf { it.isNotBlank() && isWarpEndpoint(it, effectiveProtocol) }
+            val clean = cleanIpOverride?.trim()?.takeIf { it.isNotBlank() && isWarpEndpoint(it, effectiveProtocol) }
+                ?: text("clean_ip").takeIf { it.isNotBlank() && isWarpEndpoint(it, effectiveProtocol) }
             val isMasqueFamily = effectiveProtocol.lowercase() in listOf("wom", "wg-over-masque", "masque", "mim")
             if (isMasqueFamily) {
                 val candidateClean = listOfNotNull(manual, clean)
@@ -381,7 +651,7 @@ object CoreConfig {
             put("wireguard_data_check", prefs.getBoolean("wireguard_data_check", true))
             put("log_level", text("log_level", "info"))
             put("perf_profile", text("perf_profile", "auto"))
-            put("h2_fragmentation", text("h2_fragmentation", "on") == "on")
+            put("h2_fragmentation", resolveH2Fragmentation(context))
             put("h2_large_windows", true)
             put("h2_socket_tuning", true)
             put("h2_speed_pick", true)
@@ -412,9 +682,9 @@ object CoreConfig {
         val mci = AshaCarrier.isMci(context)
         val proto = if (protocol.lowercase() == "pow") "masque" else protocol.lowercase()
         val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
-        val manual = prefs.getString("manual_endpoint", null)?.trim()?.takeIf { isWarpEndpoint(it) }
-        val cleanCandidate = cleanIpOverride?.trim()?.takeIf { isWarpEndpoint(it) }
-            ?: prefs.getString("clean_ip", null)?.trim()?.takeIf { isWarpEndpoint(it) }
+        val manual = prefs.getString("manual_endpoint", null)?.trim()?.takeIf { isWarpEndpoint(it, proto) }
+        val cleanCandidate = cleanIpOverride?.trim()?.takeIf { isWarpEndpoint(it, proto) }
+            ?: prefs.getString("clean_ip", null)?.trim()?.takeIf { isWarpEndpoint(it, proto) }
         val candidateList = listOfNotNull(manual, cleanCandidate)
 
         if (proto in listOf("masque", "mim")) {
@@ -435,7 +705,7 @@ object CoreConfig {
             put("wireguard_data_check", true)
             put("log_level", "info")
             put("perf_profile", "high")
-            put("h2_fragmentation", if (mci) false else true)
+            put("h2_fragmentation", resolveH2Fragmentation(context))
             put("quic_tuned", true)
             put("h2_large_windows", true)
             put("h2_socket_tuning", true)
@@ -1210,13 +1480,13 @@ object CoreConfig {
             "wireguard", "wg" -> "wg"
             "gool", "wow", "warp-in-warp", "wiw" -> "wiw"
             "mim", "masque-in-masque" -> "mim"
-            "masque" -> prefs.getString("default_masque_transport", "h3")?.lowercase()?.takeIf { it in setOf("h2", "h3") } ?: "h3"
+            "masque" -> resolveMasqueTransport(context, "masque")
             else -> "wom"
         }
 
-        val manual = text("manual_endpoint").takeIf { it.isNotBlank() && isWarpEndpoint(it) }
-        val clean = cleanIpOverride?.trim()?.takeIf { it.isNotBlank() && isWarpEndpoint(it) }
-            ?: text("clean_ip").takeIf { it.isNotBlank() && isWarpEndpoint(it) }
+        val manual = text("manual_endpoint").takeIf { it.isNotBlank() && isWarpEndpoint(it, protocol) }
+        val clean = cleanIpOverride?.trim()?.takeIf { it.isNotBlank() && isWarpEndpoint(it, protocol) }
+            ?: text("clean_ip").takeIf { it.isNotBlank() && isWarpEndpoint(it, protocol) }
         val isMasqueFamily = protocol.lowercase() in listOf("wom", "wg-over-masque", "masque", "mim")
         if (isMasqueFamily) {
             val candidateClean = listOfNotNull(manual, clean)
@@ -1260,7 +1530,7 @@ object CoreConfig {
                 put("peer", effectivePeer)
             }
             put("peerFallback", true)
-            put("fragmentTls", text("h2_fragmentation", "on") == "on")
+            put("fragmentTls", resolveH2Fragmentation(context))
             put("encryptedHello", prefs.getBoolean("encrypted_hello", false))
             put("fastConnect", false)
         }

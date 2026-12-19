@@ -228,6 +228,7 @@ fun AshaApp(vm: ScanViewModel) {
                             UpdateDialog(
                                 version = info.version,
                                 url = info.url,
+                                downloadUrl = info.downloadUrl,
                                 changelog = info.changelog,
                                 onDismiss = { vm.dismissUpdate() }
                             )

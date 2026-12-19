@@ -29,19 +29,19 @@ data class AetherKeyInfo(
 )
 
 /**
- * Manages Cloudflare WARP identities for Aether v2.4.
+ * Manages Cloudflare WARP identities for the bundled Aether CLI (v2.5.0).
  *
  * Automatically detects, verifies, provisions, and renews WARP credentials
  * (WireGuard, MASQUE, WARP-in-WARP, MASQUE-in-MASQUE, WireGuard-over-MASQUE)
- * using the bundled Aether v2.4 CLI engine with anti-censorship parameters
+ * using the bundled Aether CLI engine with anti-censorship parameters
  * (ClientHello fragmentation, Chrome TLS cipher suites, and ECH auto).
  */
 object AetherKeyManager {
 
     private const val TAG = "AetherKeyManager"
-    private const val BINARY_NAME = "libaether_v24.so"
+    private const val BINARY_NAME = AetherCliProcessManager.BINARY_NAME
 
-    // Canonical identity filenames used by Aether v2.4
+    // Canonical identity filenames used by Aether (unchanged in v2.5.0)
     const val FILE_WG_PRIMARY = "aether.toml"
     const val FILE_WG_SECONDARY = "aether-secondary.toml"
     const val FILE_MASQUE_PRIMARY = "aether-masque.toml"
@@ -180,7 +180,7 @@ object AetherKeyManager {
         }
 
         // Remove only broken/placeholder files required for this protocol so `--register`
-        // can replace them (libaether_v24 skips any file already present on disk).
+        // can replace them (the Aether CLI skips any file already present on disk).
         requiredFilesForProtocol(protocol).forEach { fileName ->
             val f = File(context.filesDir, fileName)
             if (f.exists() && parseIdentity(f) == null) {
@@ -197,7 +197,7 @@ object AetherKeyManager {
     /**
      * Renews all 5 Cloudflare WARP identities in one unified operation.
      * Moves existing files aside first (restoring valid backups if renewal fails)
-     * because `libaether_v24 --register` refuses to overwrite existing files.
+     * because `aether --register` refuses to overwrite existing files.
      */
     suspend fun renewAllKeys(
         context: Context,
@@ -278,7 +278,7 @@ object AetherKeyManager {
         if (preferFragment) {
             args.addAll(listOf("--fragment", "--fragment-size", "10-30", "--fragment-delay", "10-50"))
         }
-        // Only pass `--api-address` WITHOUT `--api-sni`/`--api-host` so Aether v2.4 keeps its
+        // Only pass `--api-address` WITHOUT `--api-sni`/`--api-host` so Aether keeps its
         // built-in multi-domain fallback (api.devices.cloudflare.com -> api.cloudflareclient.com).
         if (!apiAddress.isNullOrBlank()) {
             args.addAll(listOf("--api-address", apiAddress))
@@ -356,6 +356,9 @@ object AetherKeyManager {
         env["AETHER_CONFIG"] = File(context.filesDir, FILE_WG_PRIMARY).absolutePath
         env["AETHER_MASQUE_CONFIG"] = File(context.filesDir, FILE_MASQUE_PRIMARY).absolutePath
         env["AETHER_WG_CONFIG"] = File(context.filesDir, FILE_WG_PRIMARY).absolutePath
+        // v2.5: where `--handshake-via <CC>` finds its Psiphon helper
+        // (libpsiphon.so). Android only executes files from nativeLibraryDir.
+        env["AETHER_NATIVE_LIB_DIR"] = context.applicationInfo.nativeLibraryDir
         val certDirs = listOf("/apex/com.android.conscrypt/cacerts", "/system/etc/security/cacerts")
             .filter { File(it).isDirectory }
         if (certDirs.isNotEmpty()) {
@@ -364,7 +367,7 @@ object AetherKeyManager {
     }
 
     /**
-     * Executes Aether v2.4 CLI registration across a resilient fallback ladder.
+     * Executes Aether CLI registration across a resilient fallback ladder.
      */
     private fun registerKeys(
         context: Context,
@@ -374,7 +377,7 @@ object AetherKeyManager {
         lastError = ""
         val bin = binary(context)
         if (!bin.exists() || !bin.canExecute()) {
-            val err = "Aether v2.4 binary missing or not executable at ${bin.absolutePath}"
+            val err = "Aether binary missing or not executable at ${bin.absolutePath}"
             lastError = err
             Log.e(TAG, err)
             ConnectionLog.record("$TAG: $err")

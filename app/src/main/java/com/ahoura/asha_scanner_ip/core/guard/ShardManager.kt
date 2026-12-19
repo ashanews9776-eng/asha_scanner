@@ -69,15 +69,10 @@ object ShardManager {
     private const val PROBE_BASE_PORT = 21100
 
     /**
-     * How many nodes race at once.
-     *
-     * Not the whole pool: 45 simultaneous TLS handshakes on a phone is a
-     * self-inflicted congestion problem, and the measured cost of racing the top
-     * slice is already low. 12 is a compromise between covering enough of the
-     * pool that a bad day still finds a winner, and not opening more sockets than
-     * a carrier link can handle at once.
+     * How many nodes race at once (MSN-GUARD v3.5 doubled 12 -> 24, halving
+     * wall-clock connect time across the expanded pool).
      */
-    private const val RACE_WIDTH = 12
+    private const val RACE_WIDTH = 24
 
     /**
      * Per-probe deadline in ms.

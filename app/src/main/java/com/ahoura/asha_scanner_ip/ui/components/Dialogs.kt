@@ -56,6 +56,7 @@ import com.ahoura.asha_scanner_ip.ui.theme.monoFamily
 fun UpdateDialog(
     version: String,
     url: String,
+    downloadUrl: String? = null,
     changelog: String? = null,
     onDismiss: () -> Unit
 ) {
@@ -63,25 +64,57 @@ fun UpdateDialog(
     val s = LocalStrings.current
     val lang = LocalLang.current
     val fa = lang == Lang.FA
+    val currentVer = "v${com.ahoura.asha_scanner_ip.BuildConfig.VERSION_NAME}"
+    val primaryUrl = downloadUrl?.takeIf { it.isNotBlank() } ?: url
+
+    fun openExternal(target: String) {
+        runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(target)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        }
+    }
 
     Dialog(onDismissRequest = onDismiss) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(8.dp))
+                .clip(RoundedCornerShape(14.dp))
                 .background(SurfaceC)
-                .border(1.dp, AccentBorder.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                .border(1.dp, AccentBorder.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
                 .padding(20.dp)
         ) {
             Column(horizontalAlignment = if (fa) Alignment.End else Alignment.Start) {
-                Text(
-                    text = s.updateAvailable.uppercase(),
-                    color = Accent,
-                    fontFamily = displayFamily(lang),
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 16.sp,
-                    letterSpacing = if (fa) 0.sp else 1.5.sp
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = if (fa) s.updateAvailable else s.updateAvailable.uppercase(),
+                        color = Accent,
+                        fontFamily = displayFamily(lang),
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 16.sp,
+                        letterSpacing = if (fa) 0.sp else 1.2.sp
+                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(AccentMuted)
+                            .border(0.5.dp, AccentBorder.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                    ) {
+                        Text(
+                            text = "$currentVer → $version",
+                            color = Accent,
+                            fontFamily = ShareTechMono,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp,
+                        )
+                    }
+                }
                 Box(Modifier.size(12.dp))
                 Text(
                     text = s.updateDesc.format(version),
@@ -92,14 +125,15 @@ fun UpdateDialog(
                 )
 
                 if (!changelog.isNullOrBlank()) {
-                    Box(Modifier.size(16.dp))
+                    Box(Modifier.size(14.dp))
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(max = 200.dp)
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(Color.Black.copy(alpha = 0.2f))
-                            .padding(8.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color.Black.copy(alpha = 0.25f))
+                            .border(0.5.dp, BorderC.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                            .padding(10.dp)
                             .verticalScroll(rememberScrollState())
                     ) {
                         Text(
@@ -112,10 +146,11 @@ fun UpdateDialog(
                     }
                 }
 
-                Box(Modifier.size(24.dp))
+                Box(Modifier.size(20.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
                         text = s.later,
@@ -124,17 +159,30 @@ fun UpdateDialog(
                         fontSize = 12.sp,
                         modifier = Modifier
                             .clickable(onClick = onDismiss)
-                            .padding(12.dp)
+                            .padding(horizontal = 10.dp, vertical = 10.dp)
                     )
-                    Box(Modifier.size(8.dp))
+                    if (!downloadUrl.isNullOrBlank() && downloadUrl != url) {
+                        Text(
+                            text = "GitHub",
+                            color = TextSecondaryC,
+                            fontFamily = ShareTechMono,
+                            fontSize = 12.sp,
+                            modifier = Modifier
+                                .clickable {
+                                    openExternal(url)
+                                    onDismiss()
+                                }
+                                .padding(horizontal = 10.dp, vertical = 10.dp)
+                        )
+                    }
+                    Box(Modifier.size(6.dp))
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
+                            .clip(RoundedCornerShape(8.dp))
                             .background(AccentMuted)
-                            .border(0.5.dp, AccentBorder, RoundedCornerShape(4.dp))
+                            .border(1.dp, AccentBorder, RoundedCornerShape(8.dp))
                             .clickable {
-                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-                                context.startActivity(intent)
+                                openExternal(primaryUrl)
                                 onDismiss()
                             }
                             .padding(horizontal = 16.dp, vertical = 10.dp)

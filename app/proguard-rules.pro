@@ -39,10 +39,16 @@
 -keepclassmembers class com.whitedns.whiteaesther.core.** { *; }
 -dontwarn com.whitedns.whiteaesther.core.**
 
-# ── Psiphon Tunnel (libgojni.so) & Tun2Socks ─────────────────────────────────
+# ── Psiphon Tunnel (libgojni.so) & Tun2Socks & Hev & Zeptun ──────────────────
 -keep class ca.psiphon.** { *; }
 -keep interface ca.psiphon.** { *; }
 -keepclassmembers class ca.psiphon.** { *; }
+-keep class hev.htproxy.** { *; }
+-keepclassmembers class hev.htproxy.** { *; }
+-dontwarn hev.htproxy.**
+-keep class dev.zeptun.** { *; }
+-keepclassmembers class dev.zeptun.** { *; }
+-dontwarn dev.zeptun.**
 -keep class psi.** { *; }
 -keep interface psi.** { *; }
 -keepclassmembers class psi.** { *; }

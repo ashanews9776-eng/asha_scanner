@@ -150,6 +150,8 @@ func handleCLI() {
 		bypassIran := fs.Bool("bypass-iran", true, "Route Iranian websites outside the VPN tunnel")
 		killSwitch := fs.Bool("killswitch", false, "Enable firewall killswitch")
 		protocol := fs.String("protocol", "", "Transport: pow, masque, wireguard, gool, mim, wom, psiphon, tor, custom (default: custom when -proxy is given, otherwise pow)")
+		via := fs.String("via", "", "Aether v2.5 foreign exit over HTTP/3 for masque/mim/wom/gool: a region such as DE (Psiphon there) or a socks5:// / http:// proxy")
+		nat64 := fs.String("nat64", "", "Aether v2.5 WOM/gool exit country: auto, off, NL, GB, FI, US or a list such as NL,GB")
 
 		_ = fs.Parse(os.Args[2:])
 
@@ -159,6 +161,8 @@ func handleCLI() {
 		opts.CleanIP = *cleanIP
 		opts.BypassIran = *bypassIran
 		opts.KillSwitch = *killSwitch
+		opts.HandshakeVia = *via
+		opts.Nat64 = *nat64
 
 		if *proxyLink != "" {
 			p, err := parser.Parse(*proxyLink)

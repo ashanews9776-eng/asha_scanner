@@ -86,6 +86,8 @@ object AetherFmt {
         sni: String = "www.cloudflare.com",
         fragment: Boolean = false,
         ech: Boolean = false,
+        handshakeVia: String = "",
+        nat64: String = "",
     ): String {
         val query = mutableListOf<String>()
         val protoNorm = when (protocol.lowercase()) {
@@ -106,6 +108,12 @@ object AetherFmt {
             }
             if (fragment) query += "fragment=1"
             if (ech) query += "ech=1"
+            // Aether v2.5.0: exit through a helper abroad (h3 only).
+            if (handshakeVia.isNotBlank()) query += "via=${encode(handshakeVia.trim())}"
+        }
+        // Aether v2.5.0: NAT64 country for WOM's inner WireGuard hop.
+        if (protoNorm == "wg-over-masque" && nat64.isNotBlank()) {
+            query += "nat64=${encode(nat64.trim())}"
         }
 
         val queryStr = query.joinToString("&")
@@ -117,6 +125,24 @@ object AetherFmt {
         } else {
             "aether://?$queryStr#$label"
         }
+    }
+
+    /**
+     * One query parameter of an aether:// link, decoded, or "" when absent.
+     * Used for options that ProxyConfig has no field for (via, nat64, sni as
+     * written — parse() substitutes a default SNI, which would pin a single
+     * MASQUE name and switch off Aether's own SNI rotation).
+     */
+    fun queryParam(raw: String, name: String): String {
+        val query = raw.substringBefore('#').substringAfter('?', "")
+        if (query.isEmpty()) return ""
+        for (pair in query.split('&')) {
+            val eq = pair.indexOf('=')
+            if (eq > 0 && pair.substring(0, eq).trim().equals(name, ignoreCase = true)) {
+                return decode(pair.substring(eq + 1).trim())
+            }
+        }
+        return ""
     }
 
     private fun decode(s: String): String = runCatching { URLDecoder.decode(s, "UTF-8") }.getOrDefault(s)

@@ -66,6 +66,68 @@ class AshaVpnService : GuardVpnService() {
     @Volatile
     private var customProxyMode = false
 
+    // Underlying physical network watcher for custom Xray sessions (ZedSecure 9326309):
+    // when Wi-Fi <-> 4G/5G switches mid-session, Xray's existing sockets stall;
+    // restarting Xray on the same SOCKS port after a 1.5s settle restores traffic seamlessly.
+    @Volatile
+    private var activeXrayConfigJson: String? = null
+    @Volatile
+    private var activeXraySocksPort: Int = XrayProcessManager.DEFAULT_SOCKS_PORT
+    @Volatile
+    private var underlyingNetworkCallback: android.net.ConnectivityManager.NetworkCallback? = null
+    @Volatile
+    private var lastUnderlyingNetwork: android.net.Network? = null
+    private var networkSwapJob: Job? = null
+
+    private fun startUnderlyingNetworkWatch(configJson: String, socksPort: Int) {
+        stopUnderlyingNetworkWatch()
+        activeXrayConfigJson = configJson
+        activeXraySocksPort = socksPort
+        lastUnderlyingNetwork = null
+
+        val cb = object : android.net.ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: android.net.Network) {
+                val prev = lastUnderlyingNetwork
+                lastUnderlyingNetwork = network
+                if (prev == null || prev == network) return
+                if (!isCustomActive || !isConnectedAndBridged) return
+                networkSwapJob?.cancel()
+                networkSwapJob = customScope.launch {
+                    delay(1_500L)
+                    if (!isCustomActive || !isConnectedAndBridged) return@launch
+                    val cfg = activeXrayConfigJson ?: return@launch
+                    val port = activeXraySocksPort
+                    com.ahoura.asha_scanner_ip.core.guard.ConnectionLog.record(
+                        "Underlying network changed; refreshing Xray sockets on port $port"
+                    )
+                    val ok = XrayProcessManager.start(applicationContext, cfg, port) || run {
+                        delay(1_000L)
+                        if (!isCustomActive) return@launch
+                        XrayProcessManager.start(applicationContext, cfg, port)
+                    }
+                    if (!ok && isCustomActive) {
+                        com.ahoura.asha_scanner_ip.core.guard.ConnectionLog.record(
+                            "Xray network-change refresh failed: ${XrayProcessManager.lastError}"
+                        )
+                    }
+                }
+            }
+        }
+        com.ahoura.asha_scanner_ip.core.net.UnderlyingNetwork.watch(this, cb)
+            .onSuccess { underlyingNetworkCallback = cb }
+    }
+
+    private fun stopUnderlyingNetworkWatch() {
+        networkSwapJob?.cancel()
+        networkSwapJob = null
+        underlyingNetworkCallback?.let {
+            com.ahoura.asha_scanner_ip.core.net.UnderlyingNetwork.unwatch(this, it)
+        }
+        underlyingNetworkCallback = null
+        lastUnderlyingNetwork = null
+        activeXrayConfigJson = null
+    }
+
     /**
      * Completes a SOCKS-proxy-mode session: the engine is up and its listener
      * is the whole product, so report CONNECTED without building a TUN.
@@ -112,7 +174,8 @@ class AshaVpnService : GuardVpnService() {
     private fun clearAetherEnv() {
         val envs = listOf(
             "AETHER_ENROLL_ADDRESS", "AETHER_API_ADDRESS", "AETHER_ECH",
-            "AETHER_MASQUE_HTTP2", "AETHER_MASQUE_H2_FRAGMENT", "AETHER_API_FRAGMENT",
+            "AETHER_MASQUE_HTTP2", "AETHER_MASQUE_DATA_CHECK", "AETHER_MASQUE_NO_DATA_CHECK",
+            "AETHER_MASQUE_H2_FRAGMENT", "AETHER_API_FRAGMENT",
             "AETHER_SOCKS_PROXY", "AETHER_UPSTREAM", "AETHER_PEER",
             "AETHER_MASQUE_H2_PEER", "AETHER_WG_PEER", "AETHER_MASQUE_MTU",
             "AETHER_WG_MTU", "AETHER_WOM_MTU", "AETHER_WIW_OUTER_PEER",
@@ -145,7 +208,7 @@ class AshaVpnService : GuardVpnService() {
                     val explicitChained = if (intent.hasExtra(EXTRA_CHAINED)) intent.getBooleanExtra(EXTRA_CHAINED, false) else null
 
                     if (transport == "aether24") {
-                        // Aether v2.4.0 CLI transport: its own process engine,
+                        // Aether CLI transport (v2.5.0; id "aether24" kept for saved settings): its own process engine,
                         // TUN bridged via tun2socks — tear down any active Guard
                         // tunnel quietly (keeping this service alive and clearing
                         // stop latches so STATUS_CONNECTED is not suppressed).
@@ -165,7 +228,7 @@ class AshaVpnService : GuardVpnService() {
                         prefs.edit().putString("default_protocol", transport).apply()
 
                         if (!cleanIp.isNullOrBlank()) {
-                            if (CoreConfig.isWarpEndpoint(cleanIp) && !cleanIp.contains("192.0.54.") && !cleanIp.contains("192.0.63.")) {
+                            if (CoreConfig.isWarpEndpoint(cleanIp, transport) && !cleanIp.contains("192.0.54.") && !cleanIp.contains("192.0.63.")) {
                                 prefs.edit().putString("clean_ip", cleanIp.trim()).apply()
                             }
                         }
@@ -237,17 +300,17 @@ class AshaVpnService : GuardVpnService() {
                             effectiveProto.contains("chain") ||
                             effectiveProto.contains("psiphon-over-warp")
 
-                        val isManual = manualEndpoint.isNotBlank() && CoreConfig.isWarpEndpoint(manualEndpoint)
-                        val targetCleanOverride = if (isManual) manualEndpoint else rawCleanCandidate?.takeIf { CoreConfig.isWarpEndpoint(it) }
+                        val isManual = manualEndpoint.isNotBlank() && CoreConfig.isWarpEndpoint(manualEndpoint, effectiveProto)
+                        val targetCleanOverride = if (isManual) manualEndpoint else rawCleanCandidate?.takeIf { CoreConfig.isWarpEndpoint(it, effectiveProto) }
                         val chosenEnrollIp = targetCleanOverride?.let { CoreConfig.formatPeerForProtocol(it, effectiveProto) }
                         val extraPeers = listOfNotNull(
-                            rawCleanCandidate?.takeIf { CoreConfig.isWarpEndpoint(it) }?.let { CoreConfig.formatPeerForProtocol(it, "masque") }
+                            rawCleanCandidate?.takeIf { CoreConfig.isWarpEndpoint(it, "masque") }?.let { CoreConfig.formatPeerForProtocol(it, "masque") }
                         )
                         CoreConfig.ensureCleanH2Peers(this, extraPeers)
 
                         val rawEnrollSource = when {
                             isManual -> manualEndpoint
-                            !rawCleanCandidate.isNullOrBlank() && CoreConfig.isWarpEndpoint(rawCleanCandidate) -> rawCleanCandidate
+                            !rawCleanCandidate.isNullOrBlank() && CoreConfig.isWarpEndpoint(rawCleanCandidate, effectiveProto) -> rawCleanCandidate
                             else -> null
                         }
                         val enrollAddress = CoreConfig.formatEnrollAddress(rawEnrollSource)
@@ -260,24 +323,23 @@ class AshaVpnService : GuardVpnService() {
                             runCatching { android.system.Os.unsetenv("AETHER_ECH") }
                         }
 
-                        val isOuterWarp = effectiveProto.lowercase() in listOf("masque", "mim", "gool", "warp-in-warp", "wom", "wg-over-masque") || isChained
+                        val protoLower = effectiveProto.lowercase()
+                        val isMasqueFamily = protoLower in listOf("masque", "mim", "wom", "wg-over-masque") || isChained
+                        val isWgFamily = !isChained && protoLower in listOf("wireguard", "wg", "gool", "wow", "warp-in-warp", "wiw")
 
-                        if (isOuterWarp) {
+                        if (isMasqueFamily) {
                             runCatching {
-                                val masqueTransport = prefs.getString("default_masque_transport", "h3")?.lowercase() ?: "h3"
-                                if (masqueTransport == "h2" || isChained || effectiveProto.lowercase() in listOf("wom", "wg-over-masque")) {
+                                val masqueTransport = if (isChained) "h2" else CoreConfig.resolveMasqueTransport(this, effectiveProto)
+                                if (masqueTransport == "h2") {
                                     android.system.Os.setenv("AETHER_MASQUE_HTTP2", "1", true)
                                 } else {
                                     android.system.Os.unsetenv("AETHER_MASQUE_HTTP2")
                                 }
-                                val isMci = AshaCarrier.isMci(this)
-                                if (isMci) {
-                                    android.system.Os.unsetenv("AETHER_MASQUE_H2_FRAGMENT")
-                                    android.system.Os.unsetenv("AETHER_API_FRAGMENT")
-                                } else {
-                                    android.system.Os.setenv("AETHER_MASQUE_H2_FRAGMENT", "1", true)
-                                    android.system.Os.setenv("AETHER_API_FRAGMENT", "1", true)
-                                }
+                                android.system.Os.setenv("AETHER_MASQUE_DATA_CHECK", "1", true)
+                                android.system.Os.unsetenv("AETHER_MASQUE_NO_DATA_CHECK")
+                                val h2Frag = CoreConfig.resolveH2Fragmentation(this)
+                                android.system.Os.setenv("AETHER_MASQUE_H2_FRAGMENT", if (h2Frag) "1" else "0", true)
+                                android.system.Os.setenv("AETHER_API_FRAGMENT", if (h2Frag) "1" else "0", true)
                                 android.system.Os.setenv("AETHER_MASQUE_STARTUP_SECS", "35", true)
                                 android.system.Os.setenv("AETHER_MASQUE_VALIDATE_SECS", "15", true)
                                 android.system.Os.setenv("AETHER_WG_VALIDATE_SECS", "15", true)
@@ -286,6 +348,7 @@ class AshaVpnService : GuardVpnService() {
                                 android.system.Os.setenv("AETHER_MASQUE_H2_SOCKET_TUNING", "1", true)
                                 android.system.Os.setenv("AETHER_MASQUE_H2_SPEED_PICK", "1", true)
                                 android.system.Os.setenv("AETHER_QUIC_TUNED", "1", true)
+                                android.system.Os.unsetenv("AETHER_WG_PEER")
                                 if (isManual) {
                                     val manualPeer = CoreConfig.formatPeerForProtocol(manualEndpoint, "masque")
                                     if (manualPeer != null) {
@@ -295,14 +358,15 @@ class AshaVpnService : GuardVpnService() {
                                 } else {
                                     android.system.Os.unsetenv("AETHER_PEER")
                                     android.system.Os.unsetenv("AETHER_MASQUE_H2_PEER")
-                                    android.system.Os.unsetenv("AETHER_WG_PEER")
                                 }
                             }
-                        } else if (effectiveProto.lowercase() in listOf("wireguard", "wg")) {
+                        } else if (isWgFamily) {
                             runCatching {
                                 android.system.Os.unsetenv("AETHER_MASQUE_HTTP2")
                                 android.system.Os.unsetenv("AETHER_MASQUE_H2_PEER")
-                                val targetWg = if (isManual) manualEndpoint else rawCleanCandidate?.takeIf { CoreConfig.isWarpEndpoint(it) }
+                                android.system.Os.unsetenv("AETHER_MASQUE_DATA_CHECK")
+                                android.system.Os.setenv("AETHER_WG_VALIDATE_SECS", "15", true)
+                                val targetWg = if (isManual) manualEndpoint else rawCleanCandidate?.takeIf { CoreConfig.isWarpEndpoint(it, "wireguard") }
                                 val wgPeer = targetWg?.let { CoreConfig.formatPeerForProtocol(it, "wireguard") }
                                 if (wgPeer != null) {
                                     android.system.Os.setenv("AETHER_PEER", wgPeer, true)
@@ -317,6 +381,7 @@ class AshaVpnService : GuardVpnService() {
                             runCatching {
                                 android.system.Os.unsetenv("AETHER_MASQUE_HTTP2")
                                 android.system.Os.unsetenv("AETHER_MASQUE_H2_PEER")
+                                android.system.Os.unsetenv("AETHER_MASQUE_DATA_CHECK")
                                 android.system.Os.unsetenv("AETHER_WG_PEER")
                                 android.system.Os.unsetenv("AETHER_PEER")
                             }
@@ -552,9 +617,15 @@ class AshaVpnService : GuardVpnService() {
                         socksPort = socksPort,
                         peer = explicitPeer,
                         scanMode = if (explicitPeer.isBlank()) proxy.path.ifBlank { "balanced" } else "",
-                        masqueSni = proxy.sni.ifBlank { "www.cloudflare.com" },
+                        // Only a name the link actually states is pinned. Left
+                        // blank, Aether v2.5 rotates through Cloudflare's own
+                        // names when the first is refused; forcing the default
+                        // here switched that off.
+                        masqueSni = com.ahoura.asha_scanner_ip.core.parser.AetherFmt.queryParam(proxy.raw, "sni"),
                         fragment = proxy.raw.contains("fragment=1"),
                         quickReconnect = true,
+                        handshakeVia = com.ahoura.asha_scanner_ip.core.parser.AetherFmt.queryParam(proxy.raw, "via"),
+                        nat64 = com.ahoura.asha_scanner_ip.core.parser.AetherFmt.queryParam(proxy.raw, "nat64"),
                     )
                     startAetherCliWithFallback(baseSettings, protoLabel)
                 } else {
@@ -612,6 +683,7 @@ class AshaVpnService : GuardVpnService() {
                     if (!started) {
                         throw IllegalStateException("Failed to start Xray core: ${XrayProcessManager.lastError}")
                     }
+                    startUnderlyingNetworkWatch(configJson, socksPort)
                 }
 
                 VpnManager.sessionSocksPort = socksPort
@@ -658,11 +730,15 @@ class AshaVpnService : GuardVpnService() {
                     }
                 }
 
-                // lwIP resolver is the sole DNS server on the TUN interface:
-                // badvpn intercepts queries to this router address with FLAG_DNS and
-                // routes them through ShardSocksFront to the encrypted upstream SOCKS5
-                // tunnel, preventing carrier DNS poisoning/blocking.
-                builder.addDnsServer(privateAddr.router)
+                // When HevEngine is active, publish its in-process mapdns (198.18.0.2)
+                // so DNS resolves at the SOCKS5 exit with zero carrier poisoning;
+                // under Legacy BadVPN, use lwIP's router address.
+                val useHev = com.ahoura.asha_scanner_ip.core.guard.TunEnginePref.isHev(this@AshaVpnService)
+                builder.addDnsServer(
+                    if (useHev) com.ahoura.asha_scanner_ip.core.guard.HevEngine.MAP_DNS_ADDRESS
+                    else privateAddr.router
+                )
+                com.ahoura.asha_scanner_ip.core.guard.IranBypassHelper.applyTo(builder, this@AshaVpnService)
                 SplitTunnelSettings(this@AshaVpnService).applyTo(builder, this@AshaVpnService)
 
                 val pfd = builder.establish() ?: throw IllegalStateException("VPN Builder.establish() returned null")
@@ -687,24 +763,24 @@ class AshaVpnService : GuardVpnService() {
                 )
                 val filteredPfd = com.ahoura.asha_scanner_ip.core.guard.TunPacketFilter.attach(pfd, Tun2SocksManager.SHARD_TUNNEL_MTU)
 
-                // Bridge TUN to ShardSocksFront.LISTEN_PORT (which relays TCP/UDP/DNS to socksPort).
-                // Tun2SocksManager.start duplicates filteredPfd internally, so close the
-                // original socketpair handle right after start() returns to avoid fd leaks.
-                val bridged = Tun2SocksManager.start(
+                // Bridge TUN to ShardSocksFront.LISTEN_PORT via TunEngineManager
+                // (HevEngine default with mapdns 198.18.0.2, BadVPN Legacy fallback).
+                val bridged = com.ahoura.asha_scanner_ip.core.guard.TunEngineManager.start(
+                    this@AshaVpnService,
                     filteredPfd,
                     com.ahoura.asha_scanner_ip.core.guard.ShardSocksFront.LISTEN_PORT,
                     mtu = Tun2SocksManager.SHARD_TUNNEL_MTU,
                 )
                 if (filteredPfd !== pfd) runCatching { filteredPfd.close() }
                 if (!bridged) {
-                    val detail = Tun2SocksManager.lastError.ifBlank { "Failed to bridge TUN to SOCKS5 via tun2socks" }
+                    val detail = Tun2SocksManager.lastError.ifBlank { "Failed to bridge TUN to SOCKS5 via TunEngine" }
                     throw IllegalStateException(detail)
                 }
 
-                // A stop that raced the establish must win, or tun2socks would
+                // A stop that raced the establish must win, or TunEngine would
                 // re-arm after stopCustomVpn() tore it down.
                 if (!isCustomActive) {
-                    Tun2SocksManager.stop()
+                    com.ahoura.asha_scanner_ip.core.guard.TunEngineManager.stopAll()
                     com.ahoura.asha_scanner_ip.core.guard.TunPacketFilter.stop()
                     runCatching { com.ahoura.asha_scanner_ip.core.guard.ShardSocksFront.stop() }
                     runCatching { pfd.close() }
@@ -772,9 +848,9 @@ class AshaVpnService : GuardVpnService() {
                 } else {
                     XrayProcessManager.isRunning
                 }
-                if (!engineRunning || (requireTun && !Tun2SocksManager.isRunning)) {
+                if (!engineRunning || (requireTun && !com.ahoura.asha_scanner_ip.core.guard.TunEngineManager.isRunningAny)) {
                     val err = when {
-                        engineRunning && requireTun && !Tun2SocksManager.isRunning ->
+                        engineRunning && requireTun && !com.ahoura.asha_scanner_ip.core.guard.TunEngineManager.isRunningAny ->
                             Tun2SocksManager.lastError.ifBlank { "TUN routing stopped unexpectedly" }
                         isAetherEngine ->
                             com.ahoura.asha_scanner_ip.core.aether.AetherCliProcessManager.lastError.ifBlank { "Aether process exited unexpectedly" }
@@ -842,6 +918,7 @@ class AshaVpnService : GuardVpnService() {
         val wasRunningCustom = isCustomActive
         isCustomActive = false
         isConnectedAndBridged = false
+        stopUnderlyingNetworkWatch()
         VpnManager.sessionSocksPort = null
         if (customProxyMode) {
             customProxyMode = false
@@ -854,9 +931,9 @@ class AshaVpnService : GuardVpnService() {
         customTimerJob = null
         customPingJob = null
 
-        // Signal tun2socks to stop BEFORE closing TunPacketFilter/TUN so the
+        // Signal TunEngine (Hev/BadVPN) to stop BEFORE closing TunPacketFilter/TUN so the
         // native reactor begins unwinding immediately.
-        Tun2SocksManager.stop()
+        com.ahoura.asha_scanner_ip.core.guard.TunEngineManager.stopAll()
         com.ahoura.asha_scanner_ip.core.guard.TunPacketFilter.stop()
         runCatching { com.ahoura.asha_scanner_ip.core.guard.ShardSocksFront.stop() }
         XrayProcessManager.stop()
@@ -1016,9 +1093,9 @@ class AshaVpnService : GuardVpnService() {
     }
 
     /**
-     * Aether v2.4.0 CLI transport: run the bundled v2.4.0 core as a SOCKS
+     * Aether CLI transport (v2.5.0): run the bundled core as a SOCKS
      * process and bridge the device TUN through tun2socks pointed straight at
-     * its listener — the same data path the WOM VPN mode proved. The v2.4.0
+     * its listener — the same data path the WOM VPN mode proved. The
      * feature set (multi-domain WARP API with fallbacks, API ClientHello
      * fragmentation, MASQUE SNI override, Zero Trust cert fix, upstream
      * fail-fast, TLS fingerprint flags) lives entirely inside this process.
@@ -1034,7 +1111,7 @@ class AshaVpnService : GuardVpnService() {
         com.ahoura.asha_scanner_ip.core.guard.ConnectionStepsStore.update(
             com.ahoura.asha_scanner_ip.core.guard.ConnectionPhase.STARTING,
             progressPercent = 10,
-            detail = "Starting Aether v2.4…",
+            detail = "Starting Aether v2.5…",
             outerLabel = "Aether",
         )
 
@@ -1067,9 +1144,18 @@ class AshaVpnService : GuardVpnService() {
                 val protoLabel = cliSettings.protocol.uppercase()
                 ensureAetherKeysOrThrow(cliSettings.protocol, protoLabel)
 
+                val defaultMasqueSni = if (
+                    com.ahoura.asha_scanner_ip.core.guard.AetherWarpArgsBuilder.isMasqueBased(cliSettings.protocol) &&
+                    cliSettings.masqueSni.isBlank()
+                ) {
+                    CoreConfig.masqueSni(this@AshaVpnService)
+                } else {
+                    cliSettings.masqueSni
+                }
                 val baseSettings = cliSettings.copy(
                     scanMode = if (cliSettings.peer.isBlank()) cliSettings.scanMode.ifBlank { "balanced" } else cliSettings.scanMode,
                     quickReconnect = true,
+                    masqueSni = defaultMasqueSni,
                 )
                 startAetherCliWithFallback(baseSettings, protoLabel)
                 VpnManager.sessionSocksPort = cliSettings.socksPort
@@ -1120,11 +1206,12 @@ class AshaVpnService : GuardVpnService() {
                     }
                 }
 
-                // lwIP resolver is the sole DNS server on the TUN interface:
-                // badvpn intercepts queries to this router address with FLAG_DNS and
-                // routes them through ShardSocksFront to the encrypted upstream SOCKS5
-                // tunnel, preventing carrier DNS poisoning/blocking.
-                builder.addDnsServer(privateAddr.router)
+                val useHevAether = com.ahoura.asha_scanner_ip.core.guard.TunEnginePref.isHev(this@AshaVpnService)
+                builder.addDnsServer(
+                    if (useHevAether) com.ahoura.asha_scanner_ip.core.guard.HevEngine.MAP_DNS_ADDRESS
+                    else privateAddr.router
+                )
+                com.ahoura.asha_scanner_ip.core.guard.IranBypassHelper.applyTo(builder, this@AshaVpnService)
                 SplitTunnelSettings(this@AshaVpnService).applyTo(builder, this@AshaVpnService)
 
                 val pfd = builder.establish() ?: throw IllegalStateException("VPN Builder.establish() returned null")
@@ -1142,19 +1229,20 @@ class AshaVpnService : GuardVpnService() {
                 )
                 val filteredPfd = com.ahoura.asha_scanner_ip.core.guard.TunPacketFilter.attach(pfd, Tun2SocksManager.SHARD_TUNNEL_MTU)
 
-                val bridged = Tun2SocksManager.start(
+                val bridged = com.ahoura.asha_scanner_ip.core.guard.TunEngineManager.start(
+                    this@AshaVpnService,
                     filteredPfd,
                     com.ahoura.asha_scanner_ip.core.guard.ShardSocksFront.LISTEN_PORT,
                     mtu = Tun2SocksManager.SHARD_TUNNEL_MTU,
                 )
                 if (filteredPfd !== pfd) runCatching { filteredPfd.close() }
                 if (!bridged) {
-                    val detail = Tun2SocksManager.lastError.ifBlank { "Failed to bridge TUN to SOCKS5 via tun2socks" }
+                    val detail = Tun2SocksManager.lastError.ifBlank { "Failed to bridge TUN to SOCKS5 via TunEngine" }
                     throw IllegalStateException(detail)
                 }
 
                 if (!isCustomActive) {
-                    Tun2SocksManager.stop()
+                    com.ahoura.asha_scanner_ip.core.guard.TunEngineManager.stopAll()
                     com.ahoura.asha_scanner_ip.core.guard.TunPacketFilter.stop()
                     runCatching { com.ahoura.asha_scanner_ip.core.guard.ShardSocksFront.stop() }
                     runCatching { pfd.close() }

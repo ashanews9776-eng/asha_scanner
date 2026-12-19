@@ -5,6 +5,15 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
+// Default to ARM device ABIs so universal release APKs don't carry ~75 MB of
+// emulator-only x86/x86_64 native binaries. Pass -PtargetAbi=arm64-v8a,armeabi-v7a,x86_64
+// when building for an x86_64 emulator.
+val targetAbis = (project.findProperty("targetAbi") as String?)
+    ?.split(',')
+    ?.map(String::trim)
+    ?.filter(String::isNotEmpty)
+    ?: listOf("arm64-v8a", "armeabi-v7a")
+
 android {
     namespace = "com.ahoura.asha_scanner_ip"
     compileSdk = 37
@@ -13,17 +22,22 @@ android {
         applicationId = "com.ahoura.asha_scanner_ip"
         minSdk = 26
         targetSdk = 37
-        versionCode = 22
-        versionName = "0.9.0"
+        versionCode = 23
+        versionName = "0.10.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    androidResources {
+        // Strip ~80 unused AndroidX/Material3 locale tables; the app is EN + FA only.
+        localeFilters += listOf("en", "fa")
     }
 
     splits {
         abi {
             isEnable = true
             reset()
-            include("arm64-v8a", "armeabi-v7a", "x86_64")
+            include(*targetAbis.toTypedArray())
             isUniversalApk = true
         }
     }
@@ -79,6 +93,13 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging = true
+            // Exclude ABIs not in targetAbis (e.g. x86 shipped inside psiphontunnel AAR,
+            // and x86_64 by default) so the universal APK stays strictly ARM-only.
+            val allKnownAbis = listOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
+            allKnownAbis.filterNot { it in targetAbis }.forEach { excludedAbi ->
+                excludes += "**/lib/$excludedAbi/**"
+                excludes += "lib/$excludedAbi/**"
+            }
         }
     }
 }

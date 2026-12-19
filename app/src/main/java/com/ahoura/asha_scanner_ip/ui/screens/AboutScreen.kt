@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ContentCopy
@@ -278,7 +279,10 @@ fun AboutScreen(
             CyberCard(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { vm.checkForUpdateManual() },
+                    .clickable {
+                        val avail = updateState as? ScanViewModel.ManualUpdateState.Available
+                        if (avail != null) vm.showPendingUpdateDialog() else vm.checkForUpdateManual()
+                    },
             ) {
                 Row(
                     Modifier.fillMaxWidth(),
@@ -508,7 +512,7 @@ fun AboutScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                         Text(
-                            if (fa) "آشا اسکنر" else "Asha Scanner",
+                            if (fa) "اَشا اسکنر" else "Asha Scanner",
                             color = TextPrimaryC,
                             fontFamily = displayFamily(lang),
                             fontWeight = FontWeight.Bold,
@@ -711,7 +715,7 @@ private fun LinkRow(icon: ImageVector, color: Color, label: String, value: Strin
             )
             Text(value, color = color, fontFamily = ShareTechMono, fontWeight = FontWeight.Bold, fontSize = 13.sp)
         }
-        Text("→", color = color, fontFamily = displayFamily(lang), fontWeight = FontWeight.Bold, fontSize = 16.sp)
+        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = color, modifier = Modifier.size(20.dp))
     }
 }
 

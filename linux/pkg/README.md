@@ -45,7 +45,7 @@ sudo update-desktop-database
 ## محتویات
 
 - `asha-linux` — برنامه‌ی اصلی (GUI + CLI)
-- `bin/aether` — هسته‌ی Aether v2.4.0
+- `bin/aether` — هسته‌ی Aether v2.5.0
 - `bin/xray` — Xray core (SHARD)
 - `bin/tun2socks` — badvpn tun2socks (TUN → SOCKS)
 - `bin/asha-net-helper` — ابزار privileged شبکه (sudoers)

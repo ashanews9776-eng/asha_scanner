@@ -131,6 +131,9 @@ data class ProxyConfig(
     val publicKey: String = "",    // reality pbk
     val shortId: String = "",      // reality sid
     val spiderX: String = "",      // reality spx
+    val mldsa65Verify: String = "", // reality PQ ML-DSA-65 verify key (pqv)
+    val echConfigList: String = "", // TLS Encrypted Client Hello (ech)
+    val xhttpExtra: String = "",   // XHTTP extra JSON config (extra)
     val cipherSuites: String = "", // custom TLS cipher suites (cs)
     val dialMode: String = "",     // outbound sockopt dialMode
     // Hysteria2 specific

@@ -219,6 +219,9 @@ object VpnManager {
      * transport.
      */
     fun activeSocksPort(context: Context): Int? {
+        if (com.ahoura.asha_scanner_ip.core.guard.LanternEngine.isSessionActive) {
+            return com.ahoura.asha_scanner_ip.core.guard.LanternEngine.SOCKS_PORT
+        }
         if (com.ahoura.asha_scanner_ip.core.guard.TorManager.isTorActive &&
             com.ahoura.asha_scanner_ip.core.guard.TorSocksFront.isRunning
         ) {
@@ -238,8 +241,8 @@ object VpnManager {
         if (com.ahoura.asha_scanner_ip.core.guard.TunnelStatus.isProxyMode) {
             return CoreConfig.sharedSocksPort(context)
         }
-        // tun2socks with none of the fronts above is Psiphon in VPN mode.
-        if (com.ahoura.asha_scanner_ip.core.guard.Tun2SocksManager.isRunning) {
+        // Hev/BadVPN TunEngine with none of the fronts above is WARP/Aether or Psiphon in VPN mode.
+        if (com.ahoura.asha_scanner_ip.core.guard.TunEngineManager.isRunningAny) {
             return CoreConfig.SOCKS_PORT
         }
         return null

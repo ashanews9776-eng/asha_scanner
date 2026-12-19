@@ -56,7 +56,11 @@ internal object TunPacketFilter {
         isIpv6BlockerEnabled = ipv6
     }
 
-    fun attach(tun: ParcelFileDescriptor, mtu: Int): ParcelFileDescriptor {
+    fun attach(
+        tun: ParcelFileDescriptor,
+        mtu: Int,
+        nonBlockingEngine: Boolean = true,
+    ): ParcelFileDescriptor {
         synchronized(lock) {
             stopLocked()
             if (!isSinkholeEnabled && !isWebRtcBlockerEnabled && !isQuicBlockerEnabled && !isIpv6BlockerEnabled) {
@@ -69,11 +73,12 @@ internal object TunPacketFilter {
             val tunDup = ParcelFileDescriptor.dup(tun.fileDescriptor)
             runCatching { setBlocking(tunDup.fileDescriptor, blocking = false) }
             runCatching { setBlocking(filterPfd.fileDescriptor, blocking = false) }
-            // libtun2socks.so (BTap_InitWithFD / BTap_Send) does NOT set O_NONBLOCK
-            // on the fd it receives and calls plain read()/write() on the reactor
-            // thread. Keeping enginePfd non-blocking prevents write() from stalling
-            // BReactor_Exec so g_terminate is always checked on the 250ms timer.
-            runCatching { setBlocking(enginePfd.fileDescriptor, blocking = false) }
+            // libtun2socks.so (BTap_InitWithFD / BTap_Send) needs O_NONBLOCK on
+            // enginePfd so write() never stalls its reactor shutdown timer.
+            // Native Rust/Go TUN cores (libaether.so / libwhiteaesther_core.so)
+            // may perform blocking read() calls where EAGAIN would terminate the
+            // tunnel immediately, so they pass nonBlockingEngine = false.
+            runCatching { setBlocking(enginePfd.fileDescriptor, blocking = !nonBlockingEngine) }
             bumpSocketBuffers(filterPfd.fileDescriptor)
             bumpSocketBuffers(enginePfd.fileDescriptor)
             realTun = tunDup

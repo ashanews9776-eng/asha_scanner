@@ -128,9 +128,9 @@ class XrayConfigBuilderTest {
         // SNI disguised as speed.cloudflare.com
         assertEquals("speed.cloudflare.com", tlsSettings.getString("serverName"))
 
-        // WS Host header preserves original blocked-server.com for CDN reverse proxy routing
+        // WS Host preserves original blocked-server.com for CDN reverse proxy routing (Xray 26 top-level wsSettings.host)
         val wsSettings = stream.getJSONObject("wsSettings")
-        assertEquals("blocked-server.com", wsSettings.getJSONObject("headers").getString("Host"))
+        assertEquals("blocked-server.com", wsSettings.getString("host"))
     }
 
     @Test
@@ -143,7 +143,7 @@ class XrayConfigBuilderTest {
         // Without SNI spoofing
         val normalJson = XrayConfigBuilder.buildClientVpnConfig(proxy = proxy)
         val normalStream = normalJson.getJSONArray("outbounds").getJSONObject(0).getJSONObject("streamSettings")
-        assertEquals("myworker.workers.dev", normalStream.getJSONObject("wsSettings").getJSONObject("headers").getString("Host"))
+        assertEquals("myworker.workers.dev", normalStream.getJSONObject("wsSettings").getString("host"))
 
         // With SNI spoofing: TLS serverName becomes speed.cloudflare.com, WS Host stays myworker.workers.dev
         val spoofJson = XrayConfigBuilder.buildClientVpnConfig(
@@ -152,6 +152,6 @@ class XrayConfigBuilderTest {
         )
         val spoofStream = spoofJson.getJSONArray("outbounds").getJSONObject(0).getJSONObject("streamSettings")
         assertEquals("speed.cloudflare.com", spoofStream.getJSONObject("tlsSettings").getString("serverName"))
-        assertEquals("myworker.workers.dev", spoofStream.getJSONObject("wsSettings").getJSONObject("headers").getString("Host"))
+        assertEquals("myworker.workers.dev", spoofStream.getJSONObject("wsSettings").getString("host"))
     }
 }

@@ -294,6 +294,13 @@ interface AppStrings {
     val aether24Protocol: String
     val aether24Fragment: String
     val aether24TlsFingerprint: String
+    val aether24ExitVia: String
+    val aether24ExitViaDesc: String
+    val aether24Nat64: String
+    val aether24Nat64Desc: String
+    val aether24Opener: String
+    val aether24Insecure: String
+    val aether24Off: String
     val aetherKeysTitle: String
     val aetherKeysDesc: String
     val aetherRenewKeys: String
@@ -575,6 +582,7 @@ interface AppStrings {
     val subscriptionUrlLabel: String
     val subscriptionUrlPlaceholder: String
     val subscriptionNamePlaceholder: String
+    val subscriptionUserAgentPlaceholder: String
     val addSubscriptionBtn: String
     val refreshAllSubs: String
     val noSubscriptionsYet: String
@@ -621,6 +629,54 @@ interface AppStrings {
     val torManualBridgesSave: String
     val torManualBridgesClear: String
     val torManualBridgesSaved: String
+    val masqueSniTitle: String
+    val masqueSniSubtitle: String
+    val masqueSniLabel: String
+    val masqueSniCustomHint: String
+    val masqueSniTestAll: String
+    val masqueSniTesting: String
+    val masqueSniUseFastest: String
+    val masqueSniHealthy: String
+    val masqueSniBlocked: String
+    val masqueSniInvalid: String
+    val masqueSniApply: String
+    val tunEngineTitle: String
+    val tunEngineDesc: String
+    val tunEngineHev: String
+    val tunEngineLegacy: String
+    val iranBypassTitle: String
+    val iranBypassDesc: String
+    val mtuAutoScanTitle: String
+    val mtuAutoScanDesc: String
+    val shardTestDelayBtn: String
+    val shardTestingDelay: String
+    val shardTestDelayResult: String
+    val transportLantern: String
+    val lanternDesc: String
+    val lanternPoolTitle: String
+    val lanternPoolIran: String
+    val lanternPoolGlobal: String
+    val lanternDnsTitle: String
+    val lanternDnsIran: String
+    val lanternDnsAuto: String
+    val lanternDnsGlobal: String
+    val lanternArm64Only: String
+    val psiphonModeTitle: String
+    val psiphonModeAuto: String
+    val psiphonModeCdn: String
+    val psiphonCdnIpsHint: String
+    val psiphonCdnSniHint: String
+    val tunEngineZeptun: String
+    val dnsActiveVpnDns: String
+    val dnsUseBtn: String
+    val dnsActiveBadge: String
+    val dnsReadyState: String
+    val dnsDoneState: String
+    val dnsNoMatches: String
+    val dnsClearFilter: String
+    val dnsCancel: String
+    val dnsStormLabTitle: String
+    val dnsStormLabSubtitle: String
 }
 
 
@@ -893,11 +949,18 @@ internal object EN : AppStrings {
     override val transportShardDesc: String = "Cloudflare edge pool & TLS fragment"
     override val transportCustom: String = "Custom Proxy"
     override val transportCustomDesc: String = "VLESS / Trojan / StormDNS + Clean IP"
-    override val transportAether24: String = "Aether v2.4"
-    override val transportAether24Desc: String = "Upstream Aether v2.4.0 core: multi-domain WARP API with fallbacks, API ClientHello fragmentation, Zero Trust certificate fix, upstream fail-fast and TLS fingerprint flags"
+    override val transportAether24: String = "Aether v2.5"
+    override val transportAether24Desc: String = "Upstream Aether v2.5.0 core: foreign exit at full speed over HTTP/3, WOM exit country via NAT64, STUN opener against UDP cut-offs, multiple MASQUE SNIs, faster scan, multi-domain WARP API and TLS fingerprint flags"
     override val aether24Protocol: String = "PROTOCOL"
     override val aether24Fragment: String = "Fragment API ClientHellos"
     override val aether24TlsFingerprint: String = "TLS FINGERPRINT (optional — blank = core default)"
+    override val aether24ExitVia: String = "FOREIGN EXIT (HANDSHAKE VIA)"
+    override val aether24ExitViaDesc: String = "The HTTP/3 handshake goes through Psiphon in that country, then the connection moves to your own line: the exit stays there and traffic goes direct at full speed. HTTP/3 only — not with HTTP/2 or IPv6-only. A socks5:// or http:// URL uses your own proxy instead."
+    override val aether24Nat64: String = "WOM EXIT COUNTRY (NAT64)"
+    override val aether24Nat64Desc: String = "The inner WireGuard hop reaches Cloudflare through a public NAT64, so the exit is in that NAT64's country. AUTO picks one; OFF dials directly."
+    override val aether24Opener: String = "HTTP/3 OPENER"
+    override val aether24Insecure: String = "Skip certificate checks (insecure)"
+    override val aether24Off: String = "OFF"
     override val aetherKeysTitle: String = "Cloudflare WARP Identities"
     override val aetherKeysDesc: String = "Cryptographic identities for WireGuard, MASQUE & WOM"
     override val aetherRenewKeys: String = "Renew Keys"
@@ -1130,7 +1193,7 @@ internal object EN : AppStrings {
     override val smartModePresetPow: String = "Asha PoW (Smart)"
     override val smartModePresetPowDesc: String = "Dual-layer WARP + Psiphon; highest resilience across all carriers."
     override val smartModePresetMasque: String = "MASQUE (Ultra Fast)"
-    override val smartModePresetMasqueDesc: String = "Direct next-gen HTTP/3; lowest ping for gaming, YouTube & streaming."
+    override val smartModePresetMasqueDesc: String = "Reliable HTTP/2 (TCP) tunnel with instant HTTP/3 (QUIC) switch; low latency for browsing, YouTube & gaming."
     override val smartModePresetShard: String = "SHARD (Anti-Censorship)"
     override val smartModePresetShardDesc: String = "Distributed nodes for severe national internet disruptions."
     override val latencyQualityUltra: String = "🟢 Low Latency · Gaming & Streams"
@@ -1174,11 +1237,12 @@ internal object EN : AppStrings {
     override val tabAddImport: String = "Add / Import"
     override val autoSelectFastest: String = "Auto-Select Fastest"
     override val testingAllServers: String = "Testing servers…"
-    override val supportedProtocolsHint: String = "VLESS · VMess · Trojan · SS · Hysteria2 · WireGuard · SOCKS · JSON · Sub URL"
-    override val pasteAnythingPlaceholder: String = "Paste 1 or more links, Xray JSON, WireGuard .conf, or a subscription URL"
+    override val supportedProtocolsHint: String = "VLESS · VMess · Trojan · SS · Hysteria2 · WireGuard · Clash YAML · JSON · Sub URL"
+    override val pasteAnythingPlaceholder: String = "Paste links, Clash/Mihomo YAML, Xray JSON, WireGuard .conf, or a subscription URL"
     override val subscriptionUrlLabel: String = "Subscription URL"
     override val subscriptionUrlPlaceholder: String = "https://example.com/sub/..."
     override val subscriptionNamePlaceholder: String = "Label (optional)"
+    override val subscriptionUserAgentPlaceholder: String = "Custom User-Agent (optional, e.g. clash-verge/v2.2.0)"
     override val addSubscriptionBtn: String = "Add & Sync Subscription"
     override val refreshAllSubs: String = "Sync All"
     override val noSubscriptionsYet: String = "No subscriptions added"
@@ -1225,6 +1289,54 @@ internal object EN : AppStrings {
     override val torManualBridgesSave: String = "Save Bridges"
     override val torManualBridgesClear: String = "Clear"
     override val torManualBridgesSaved: String = "Manual bridges saved ✓"
+    override val masqueSniTitle: String = "MASQUE TLS SNI"
+    override val masqueSniSubtitle: String = "Floating Cloudflare-fronted SNI for MASQUE/WOM. Default chatgpt.com bypasses carrier SNI blocks."
+    override val masqueSniLabel: String = "Active SNI"
+    override val masqueSniCustomHint: String = "Custom domain (e.g. chatgpt.com)"
+    override val masqueSniTestAll: String = "Test All 30 SNIs"
+    override val masqueSniTesting: String = "Testing %d/%d…"
+    override val masqueSniUseFastest: String = "Use Fastest (%s)"
+    override val masqueSniHealthy: String = "%d ms"
+    override val masqueSniBlocked: String = "Blocked"
+    override val masqueSniInvalid: String = "Enter a valid domain name (no IP or spaces)"
+    override val masqueSniApply: String = "Apply"
+    override val tunEngineTitle: String = "TUN Routing Engine"
+    override val tunEngineDesc: String = "Hev Tun2Socks resolves DNS locally via mapdns for instant Telegram & web loading; BadVPN is compatibility fallback."
+    override val tunEngineHev: String = "Hev (Recommended)"
+    override val tunEngineLegacy: String = "BadVPN Legacy"
+    override val iranBypassTitle: String = "Iran Direct Bypass"
+    override val iranBypassDesc: String = "Exclude Iranian IPv4 & IPv6 ranges from VPN tunnel (Android 13+)."
+    override val mtuAutoScanTitle: String = "Auto-Scan MTU on Connect"
+    override val mtuAutoScanDesc: String = "Measure path MTU via ICMP before each connect (adds ~5s)."
+    override val shardTestDelayBtn: String = "Test SHARD Real Delay"
+    override val shardTestingDelay: String = "Testing nodes %d/%d…"
+    override val shardTestDelayResult: String = "%d/%d alive · fastest %d ms"
+    override val transportLantern: String = "Lantern"
+    override val lanternDesc: String = "Official Lantern Radiance engine with dedicated Iran server pool & AliDNS anti-DPI resolution."
+    override val lanternPoolTitle: String = "Server Pool"
+    override val lanternPoolIran: String = "Iran Pool"
+    override val lanternPoolGlobal: String = "Global"
+    override val lanternDnsTitle: String = "Direct DNS Region"
+    override val lanternDnsIran: String = "Iran (AliDNS)"
+    override val lanternDnsAuto: String = "Auto"
+    override val lanternDnsGlobal: String = "Global"
+    override val lanternArm64Only: String = "Lantern engine is available on 64-bit ARM (arm64-v8a) devices."
+    override val psiphonModeTitle: String = "Psiphon Mode"
+    override val psiphonModeAuto: String = "Auto Ladder"
+    override val psiphonModeCdn: String = "CDN Fronting"
+    override val psiphonCdnIpsHint: String = "Custom CDN Edge IPs (optional, comma-separated)"
+    override val psiphonCdnSniHint: String = "Custom CDN SNI hostnames (optional)"
+    override val tunEngineZeptun: String = "Zeptun"
+    override val dnsActiveVpnDns: String = "Active VPN DNS"
+    override val dnsUseBtn: String = "Use"
+    override val dnsActiveBadge: String = "Active"
+    override val dnsReadyState: String = "Ready to benchmark"
+    override val dnsDoneState: String = "Benchmark complete"
+    override val dnsNoMatches: String = "No resolvers match your filter"
+    override val dnsClearFilter: String = "Clear filters"
+    override val dnsCancel: String = "Cancel"
+    override val dnsStormLabTitle: String = "StormDNS Tunnel & Auto-Tune"
+    override val dnsStormLabSubtitle: String = "UDP:53 tunnel & automatic MTU profile optimizer"
 }
 
 
@@ -1497,11 +1609,18 @@ internal object FA : AppStrings {
     override val transportShardDesc: String = "استخر لبه کلودفلر همراه با فرگمنت TLS"
     override val transportCustom: String = "پروکسی سفارشی"
     override val transportCustomDesc: String = "کانفیگ‌های VLESS / تروجان / StormDNS با آی‌پی تمیز"
-    override val transportAether24: String = "ایتر v2.4"
-    override val transportAether24Desc: String = "هسته‌ی ارتقایافته‌ی Aether v2.4.0: API وارپ چنددامینیه با fallback، فرگمنت روی ClientHello های API، فیکس گواهی Zero Trust، خطای فوری upstream و فلگ‌های فینگرپرینت TLS"
+    override val transportAether24: String = "ایتر v2.5"
+    override val transportAether24Desc: String = "هسته‌ی Aether v2.5.0: آی‌پی خارجی با سرعت کامل روی h3، انتخاب کشور خروجی WOM با NAT64، شروع اتصال h3 با STUN برای دور زدن قطعی UDP، چند SNI برای masque، اسکن و اتصال سریع‌تر، API وارپ چنددامینه و فلگ‌های فینگرپرینت TLS"
     override val aether24Protocol: String = "پروتکل"
     override val aether24Fragment: String = "فرگمنت روی درخواست‌های API"
     override val aether24TlsFingerprint: String = "فینگرپرینت TLS (اختیاری — خالی = پیش‌فرض هسته)"
+    override val aether24ExitVia: String = "آی‌پی خارجی (هندشیک از طریق)"
+    override val aether24ExitViaDesc: String = "هندشیک اولیه‌ی h3 از طریق سایفون در آن کشور انجام می‌شود و بعد از اتصال، مسیر به اینترنت خودتان منتقل می‌شود؛ خروجی همان کشور می‌ماند و ترافیک مستقیم و با سرعت کامل رد می‌شود. فقط روی h3 — نه h2 و نه فقط IPv6. به‌جای کد کشور می‌توانید آدرس پروکسی socks5:// یا http:// خودتان را وارد کنید."
+    override val aether24Nat64: String = "کشور خروجی WOM (NAT64)"
+    override val aether24Nat64Desc: String = "اتصال وایرگارد داخلی از طریق NAT64 به کلودفلر می‌رسد و آی‌پی خروجی مربوط به کشور همان NAT64 می‌شود. AUTO خودکار انتخاب می‌کند؛ OFF مستقیم وصل می‌شود."
+    override val aether24Opener: String = "شروع اتصال h3 (opener)"
+    override val aether24Insecure: String = "رد کردن بررسی گواهی (ناامن)"
+    override val aether24Off: String = "خاموش"
     override val aetherKeysTitle: String = "کلیدهای اختصاصی کلودفلر (WARP & MASQUE)"
     override val aetherKeysDesc: String = "هویت‌های رمزنگاری برای عبور از فیلترینگ"
     override val aetherRenewKeys: String = "دریافت مجدد"
@@ -1690,7 +1809,7 @@ internal object FA : AppStrings {
     override val secResults: String = "۰۵ / نتایج و خروجی‌ها"
 
     // New Simplified UI & Home Strings
-    override val smartVpnCardTitle: String = "وی‌پی‌ان هوشمند آشا"
+    override val smartVpnCardTitle: String = "وی‌پی‌ان هوشمند اَشا"
     override val smartVpnCardSubtitle: String = "اتصال پایدار و ضد فیلترینگ قدرتمند"
     override val cleanIpScanTitle: String = "اسکن هوشمند آی‌پی تمیز"
     override val cleanIpScanSubtitle: String = "یافتن سریع‌ترین آی‌پی‌های بدون فیلتر کلودفلر برای اینترنت شما"
@@ -1700,7 +1819,7 @@ internal object FA : AppStrings {
     override val quickDisconnect: String = "قطع اتصال"
     override val vpnModeSmart: String = "اتصال هوشمند"
     override val vpnModeManual: String = "انتخاب دستی"
-    override val vpnSmartDesc: String = "سیستم هوشمند آشا پایدارترین پروتکل و مسیر را متناسب با اپراتور شما (همراه اول، ایرانسل، مخابرات و...) به صورت خودکار انتخاب می‌کند."
+    override val vpnSmartDesc: String = "سیستم هوشمند اَشا پایدارترین پروتکل و مسیر را متناسب با اپراتور شما (همراه اول، ایرانسل، مخابرات و...) به صورت خودکار انتخاب می‌کند."
     override val advancedTunnelSettings: String = "تنظیمات پیشرفته و ضد فیلترینگ"
     override val advancedTunnelSettingsDesc: String = "تکه‌تکه‌کردن بسته، بهینه‌ساز MTU، پروتکل خروجی و گارد امنیتی"
     override val exitLocation: String = "موقعیت سرور خروجی"
@@ -1734,7 +1853,7 @@ internal object FA : AppStrings {
     override val smartModePresetPow: String = "Asha PoW (هوشمند)"
     override val smartModePresetPowDesc: String = "ترکیب دو لایه وارپ و سایفون؛ بیشترین پایداری در همراه اول، ایرانسل و رایتل."
     override val smartModePresetMasque: String = "MASQUE (فوق سریع)"
-    override val smartModePresetMasqueDesc: String = "اتصال مستقیم HTTP/3 با پینگ بسیار پایین؛ ایده‌آل برای گیم و یوتیوب."
+    override val smartModePresetMasqueDesc: String = "اتصال پایدار HTTP/2 (TCP) با امکان تغییر به HTTP/3 (QUIC)؛ سریع و مناسب وب‌گردی، یوتیوب و گیم."
     override val smartModePresetShard: String = "SHARD (ضد اختلال)"
     override val smartModePresetShardDesc: String = "پل عبور از فیلترینگ شدید برای شرایط قطعی و اختلال سراسری اینترنت."
     override val latencyQualityUltra: String = "🟢 پینگ عالی · مناسب گیم و استریم"
@@ -1778,11 +1897,12 @@ internal object FA : AppStrings {
     override val tabAddImport: String = "افزودن"
     override val autoSelectFastest: String = "انتخاب خودکار سریع‌ترین"
     override val testingAllServers: String = "در حال تست سرورها…"
-    override val supportedProtocolsHint: String = "پشتیبانی از VLESS · VMess · Trojan · SS · Hysteria2 · WireGuard · SOCKS · JSON · لینک ساب"
-    override val pasteAnythingPlaceholder: String = "یک یا چند لینک کانفیگ، Xray JSON، فایل WireGuard یا لینک اشتراک را اینجا بچسبانید"
+    override val supportedProtocolsHint: String = "پشتیبانی از VLESS · VMess · Trojan · SS · Hysteria2 · WireGuard · Clash YAML · JSON · لینک ساب"
+    override val pasteAnythingPlaceholder: String = "لینک کانفیگ، فایل Clash/Mihomo YAML، Xray JSON، WireGuard یا لینک اشتراک را اینجا بچسبانید"
     override val subscriptionUrlLabel: String = "لینک اشتراک (Subscription)"
     override val subscriptionUrlPlaceholder: String = "https://example.com/sub/..."
     override val subscriptionNamePlaceholder: String = "نام دلخواه اشتراک (اختیاری)"
+    override val subscriptionUserAgentPlaceholder: String = "User-Agent دلخواه (اختیاری — برای پنل‌های حساس)"
     override val addSubscriptionBtn: String = "افزودن و دریافت سرورها"
     override val refreshAllSubs: String = "بروزرسانی همه"
     override val noSubscriptionsYet: String = "هنوز اشتراکی اضافه نشده"
@@ -1829,6 +1949,54 @@ internal object FA : AppStrings {
     override val torManualBridgesSave: String = "ذخیره پل‌ها"
     override val torManualBridgesClear: String = "پاک کردن"
     override val torManualBridgesSaved: String = "پل‌های دستی ذخیره شدند ✓"
+    override val masqueSniTitle: String = "انتخاب SNI شناور MASQUE"
+    override val masqueSniSubtitle: String = "نام دامنه TLS برای اتصال MASQUE و WOM. پیش‌فرض chatgpt.com محدودیت SNI اپراتورهای ایران را دور می‌زند."
+    override val masqueSniLabel: String = "SNI فعال"
+    override val masqueSniCustomHint: String = "دامنه دلخواه (مثلاً chatgpt.com)"
+    override val masqueSniTestAll: String = "تست همه ۳۰ دامنه"
+    override val masqueSniTesting: String = "در حال تست %d از %d…"
+    override val masqueSniUseFastest: String = "انتخاب سریع‌ترین (%s)"
+    override val masqueSniHealthy: String = "%d ms"
+    override val masqueSniBlocked: String = "مسدود"
+    override val masqueSniInvalid: String = "یک نام دامنه معتبر وارد کنید (نه آی‌پی یا فاصله)"
+    override val masqueSniApply: String = "اعمال"
+    override val tunEngineTitle: String = "موتور مسیریابی TUN"
+    override val tunEngineDesc: String = "موتور Hev با mapdns داخلی باعث باز شدن فوری تلگرام و وب می‌شود؛ BadVPN حالت سازگاری است."
+    override val tunEngineHev: String = "Hev (پیشنهادی)"
+    override val tunEngineLegacy: String = "BadVPN کلاسیک"
+    override val iranBypassTitle: String = "عبور مستقیم ترافیک ایران"
+    override val iranBypassDesc: String = "خارج کردن رنج‌های IPv4 و IPv6 ایران از تونل VPN (اندروید ۱۳ به بالا)."
+    override val mtuAutoScanTitle: String = "اسکن خودکار MTU هنگام اتصال"
+    override val mtuAutoScanDesc: String = "اندازه‌گیری خودکار بهترین MTU قبل از هر اتصال (حدود ۵ ثانیه زمان می‌برد)."
+    override val shardTestDelayBtn: String = "تست پینگ واقعی نودهای SHARD"
+    override val shardTestingDelay: String = "تست نود %d از %d…"
+    override val shardTestDelayResult: String = "%d از %d سالم · سریع‌ترین %d ms"
+    override val transportLantern: String = "لنترن (Lantern)"
+    override val lanternDesc: String = "موتور رسمی Lantern Radiance با استخر اختصاصی سرورهای ایران و DNS ضد فیلتر AliDNS."
+    override val lanternPoolTitle: String = "استخر سرورها"
+    override val lanternPoolIran: String = "سرورهای ایران"
+    override val lanternPoolGlobal: String = "جهانی"
+    override val lanternDnsTitle: String = "منطقه DNS مستقیم"
+    override val lanternDnsIran: String = "ایران (AliDNS)"
+    override val lanternDnsAuto: String = "خودکار"
+    override val lanternDnsGlobal: String = "جهانی"
+    override val lanternArm64Only: String = "موتور لنترن فقط روی دستگاه‌های ۶۴ بیتی ARM (arm64-v8a) در دسترس است."
+    override val psiphonModeTitle: String = "حالت اتصال سایفون"
+    override val psiphonModeAuto: String = "خودکار (نردبانی)"
+    override val psiphonModeCdn: String = "CDN Fronting"
+    override val psiphonCdnIpsHint: String = "آی‌پی‌های لبه CDN دلخواه (اختیاری، با ویرگول جدا کنید)"
+    override val psiphonCdnSniHint: String = "دامنه SNI دلخواه برای CDN (اختیاری)"
+    override val tunEngineZeptun: String = "Zeptun"
+    override val dnsActiveVpnDns: String = "DNS فعال VPN"
+    override val dnsUseBtn: String = "اعمال"
+    override val dnsActiveBadge: String = "فعال"
+    override val dnsReadyState: String = "آماده برای تست سرعت"
+    override val dnsDoneState: String = "تست با موفقیت تکمیل شد"
+    override val dnsNoMatches: String = "هیچ سرور DNS با این فیلتر پیدا نشد"
+    override val dnsClearFilter: String = "پاک کردن فیلترها"
+    override val dnsCancel: String = "انصراف"
+    override val dnsStormLabTitle: String = "تونل StormDNS و تنظیم خودکار"
+    override val dnsStormLabSubtitle: String = "تونل پورت ۵۳ و بهینه‌ساز خودکار پروفایل MTU"
 }
 
 

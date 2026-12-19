@@ -575,7 +575,7 @@
     <div class="cyber-card">
       <div class="chips-rail" id="protocols-rail">
         <div class="chip active" data-proto="pow">⚡ Asha PoW</div>
-        <div class="chip" data-proto="aether24">🆕 Aether v2.4</div>
+        <div class="chip" data-proto="aether24">🆕 Aether v2.5</div>
         <div class="chip" data-proto="masque">🔷 MASQUE</div>
         <div class="chip" data-proto="wom">🧅 WOM</div>
         <div class="chip" data-proto="wireguard">🔑 WireGuard</div>
@@ -652,6 +652,30 @@
 
     <!-- Options Card -->
     <div class="cyber-card">
+      <div class="toggle-row">
+        <div>
+          <div class="toggle-label">🌍 آی‌پی خارجی با سرعت کامل (Aether v2.5 — Exit via)</div>
+          <div class="toggle-sub">هندشیک h3 از طریق سایفون در آن کشور انجام می‌شود و بعد اتصال به اینترنت خودتان منتقل می‌شود. فقط برای MASQUE / MIM / WOM / GOOL.</div>
+        </div>
+        <select id="aether-via">
+          <option value="">خاموش (Off)</option>
+          <option value="DE">🇩🇪 DE</option>
+        </select>
+      </div>
+      <div class="toggle-row">
+        <div>
+          <div class="toggle-label">🛰️ کشور خروجی WOM / GOOL (NAT64)</div>
+          <div class="toggle-sub">اتصال وایرگارد داخلی از طریق NAT64 آن کشور رد می‌شود و آی‌پی خروجی همان کشور می‌شود.</div>
+        </div>
+        <select id="aether-nat64">
+          <option value="">AUTO</option>
+          <option value="NL">🇳🇱 NL</option>
+          <option value="GB">🇬🇧 GB</option>
+          <option value="FI">🇫🇮 FI</option>
+          <option value="US">🇺🇸 US</option>
+          <option value="off">OFF</option>
+        </select>
+      </div>
       <div class="toggle-row">
         <div>
           <div class="toggle-label">🇮🇷 دور زدن سایت‌های ایرانی (Bypass Iranian Sites)</div>
@@ -942,7 +966,9 @@ function toggleVpn() {
       cleanIp: "",
       proxyLink: document.getElementById('scan-proxy').value.trim(),
       bypassIran: document.getElementById('toggle-bypass-ir').checked,
-      killSwitch: document.getElementById('toggle-killswitch').checked
+      killSwitch: document.getElementById('toggle-killswitch').checked,
+      handshakeVia: document.getElementById('aether-via').value,
+      nat64: document.getElementById('aether-nat64').value
     };
 
     apiFetch('/api/vpn/connect', {
@@ -1178,7 +1204,9 @@ function connectWithCleanIp(ip) {
       cleanIp: ip,
       proxyLink: document.getElementById('scan-proxy').value.trim(),
       bypassIran: document.getElementById('toggle-bypass-ir').checked,
-      killSwitch: document.getElementById('toggle-killswitch').checked
+      killSwitch: document.getElementById('toggle-killswitch').checked,
+      handshakeVia: document.getElementById('aether-via').value,
+      nat64: document.getElementById('aether-nat64').value
     })
   }).then(r => r.json()).then(data => {
     if (data.status === 'connecting') {

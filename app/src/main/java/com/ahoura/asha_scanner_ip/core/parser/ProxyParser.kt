@@ -17,7 +17,7 @@ import java.net.URLDecoder
  * - `socks://` / `socks5://` and `http://` / `https://` proxy links
  * - Raw Xray JSON configs (with `outbounds`)
  * - `stormdns://` / `masterdns://` / `cottendns://` DNS tunnels
- * - `aether://` / `warp://` Aether v2.4 profiles
+ * - `aether://` / `warp://` Aether profiles (v2.5.0 core)
  */
 object ProxyParser {
 
@@ -116,21 +116,43 @@ object ProxyParser {
         val direct = splitSupportedLines(trimmed)
         if (direct.isNotEmpty()) return direct
 
+        // Clash / Mihomo YAML subscription or pasted config (ZedSecure cb0ad38 + 8f7583b)
+        if (ClashYamlParser.looksLike(trimmed)) {
+            val yamlLinks = deduplicateByIdentity(ClashYamlParser.extractLinks(trimmed).filter { isSupported(it) })
+            if (yamlLinks.isNotEmpty()) return yamlLinks
+        }
+
         // Try Base64 decoding (standard V2Ray/Xray subscription payload)
         val decodedBytes = decodeBase64Safe(trimmed.filterNot { it.isWhitespace() }) ?: return emptyList()
         val decoded = decodedBytes.toString(Charsets.UTF_8).trim().trim('\uFEFF')
         if (decoded.startsWith("{") && decoded.endsWith("}") && runCatching { parseRawXrayJson(decoded) }.isSuccess) {
             return listOf(decoded)
         }
-        return splitSupportedLines(decoded)
+        val decodedLinks = splitSupportedLines(decoded)
+        if (decodedLinks.isNotEmpty()) return decodedLinks
+        if (ClashYamlParser.looksLike(decoded)) {
+            return deduplicateByIdentity(ClashYamlParser.extractLinks(decoded).filter { isSupported(it) })
+        }
+        return emptyList()
     }
 
     private fun splitSupportedLines(text: String): List<String> =
-        text.lineSequence()
-            .map { it.trim() }
-            .filter { it.isNotEmpty() && !it.startsWith("#") && isSupported(it) }
-            .distinct()
-            .toList()
+        deduplicateByIdentity(
+            text.lineSequence()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && !it.startsWith("#") && isSupported(it) }
+                .toList()
+        )
+
+    private fun deduplicateByIdentity(links: List<String>): List<String> {
+        val seen = LinkedHashSet<String>()
+        val out = ArrayList<String>(links.size)
+        for (link in links) {
+            val key = ServerIdentity.ofRaw(link).ifBlank { link }
+            if (seen.add(key)) out += link
+        }
+        return out
+    }
 
     /**
      * Converts a VLESS or Trojan share link to an SNI-spoofed configuration.
@@ -232,6 +254,9 @@ object ProxyParser {
             publicKey = q["pbk"] ?: "",
             shortId = q["sid"] ?: "",
             spiderX = q["spx"] ?: q["spiderX"] ?: "",
+            mldsa65Verify = q["pqv"] ?: q["mldsa65Verify"] ?: "",
+            echConfigList = decode(q["ech"] ?: q["echConfigList"]) ?: "",
+            xhttpExtra = decode(q["extra"]) ?: "",
             cipherSuites = q["cs"] ?: q["cipherSuites"] ?: "",
             dialMode = q["dialMode"] ?: "",
             remark = parts.remark,
@@ -349,6 +374,9 @@ object ProxyParser {
             publicKey = q["pbk"] ?: "",
             shortId = q["sid"] ?: "",
             spiderX = q["spx"] ?: q["spiderX"] ?: "",
+            mldsa65Verify = q["pqv"] ?: q["mldsa65Verify"] ?: "",
+            echConfigList = decode(q["ech"] ?: q["echConfigList"]) ?: "",
+            xhttpExtra = decode(q["extra"]) ?: "",
             cipherSuites = q["cs"] ?: q["cipherSuites"] ?: "",
             dialMode = q["dialMode"] ?: "",
             remark = parts.remark,
@@ -504,6 +532,7 @@ object ProxyParser {
             sni = q["sni"] ?: q["peer"] ?: "",
             alpn = splitAlpn(q["alpn"]),
             allowInsecure = isTruthy(q["insecure"] ?: q["allowInsecure"]),
+            echConfigList = decode(q["ech"] ?: q["echConfigList"]) ?: "",
             obfsPassword = q["obfs-password"] ?: "",
             portHopping = q["mport"]?.takeIf { it.isNotBlank() } ?: multiPort.orEmpty(),
             hopInterval = (q["hopInterval"] ?: q["hop_interval"] ?: q["mportHopInt"]).orEmpty().trim().removeSuffix("s"),
@@ -674,7 +703,8 @@ object ProxyParser {
     // ── Raw Xray JSON ────────────────────────────────────────────────────────
 
     private fun parseRawXrayJson(raw: String): ProxyConfig {
-        val root = runCatching { JSONObject(raw) }.getOrElse {
+        val cleanJson = com.ahoura.asha_scanner_ip.core.validator.ImportedListeners.stripJsonComments(raw)
+        val root = runCatching { JSONObject(cleanJson) }.getOrElse {
             throw ParseException("Invalid JSON: ${it.message}")
         }
         val outbounds: JSONArray = root.optJSONArray("outbounds")

@@ -6,6 +6,7 @@ import com.ahoura.asha_scanner_ip.core.output.ConfigLinkBuilder
 import com.ahoura.asha_scanner_ip.core.parser.ProxyParser
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.net.InetAddress
@@ -151,8 +152,9 @@ class ScannerLogicTest {
         assertEquals("ipv4", stream.getJSONObject("sockopt").getString("dialMode"))
 
         val directOutbound = outbounds.getJSONObject(1)
-        assertEquals("UseIP", directOutbound.getJSONObject("settings").getString("domainStrategy"))
-        val directHappy = directOutbound.getJSONObject("streamSettings").getJSONObject("sockopt").getJSONObject("happyEyeballs")
+        val directSockopt = directOutbound.getJSONObject("streamSettings").getJSONObject("sockopt")
+        assertEquals("UseIP", directSockopt.getString("domainStrategy"))
+        val directHappy = directSockopt.getJSONObject("happyEyeballs")
         assertEquals(250, directHappy.getInt("tryDelayMs"))
         assertEquals(2, directHappy.getInt("interleave"))
 
@@ -168,6 +170,54 @@ class ScannerLogicTest {
         assertTrue("Contains domain:ir", domains.contains("domain:ir"))
         assertTrue("Contains geosite:category-ir", domains.contains("geosite:category-ir"))
         assertFalse("Must NOT contain invalid geosite:ir", domains.contains("geosite:ir"))
+    }
+
+    @Test
+    fun `update checker extracts tag from GitHub latest redirect location`() {
+        assertEquals(
+            "v0.10.0",
+            com.ahoura.asha_scanner_ip.ui.ScanViewModel.extractTagFromRedirectLocation(
+                "https://github.com/ashanews9776-eng/asha_scanner/releases/tag/v0.10.0"
+            )
+        )
+        assertEquals(
+            "v1.2.3",
+            com.ahoura.asha_scanner_ip.ui.ScanViewModel.extractTagFromRedirectLocation(
+                "https://github.com/ashanews9776-eng/asha_scanner/releases/tag/v1.2.3/?ref=app"
+            )
+        )
+        assertNull(
+            com.ahoura.asha_scanner_ip.ui.ScanViewModel.extractTagFromRedirectLocation(
+                "https://github.com/ashanews9776-eng/asha_scanner/releases"
+            )
+        )
+    }
+
+    @Test
+    fun `update checker compares semver and selects ABI-matched APK`() {
+        assertTrue(com.ahoura.asha_scanner_ip.ui.ScanViewModel.isNewerVersion("v0.10.0", "0.9.0"))
+        assertFalse(com.ahoura.asha_scanner_ip.ui.ScanViewModel.isNewerVersion("v0.10.0", "0.10.0"))
+        assertFalse(com.ahoura.asha_scanner_ip.ui.ScanViewModel.isNewerVersion("v0.9.9", "0.10.0"))
+        assertTrue(com.ahoura.asha_scanner_ip.ui.ScanViewModel.isNewerVersion("v0.10.0", "0.10.0-beta1"))
+
+        val assets = listOf(
+            "asha_scanner.apk" to "https://dl/default.apk",
+            "asha_scanner_arm64-v8a.apk" to "https://dl/arm64.apk",
+            "asha_scanner_armeabi-v7a.apk" to "https://dl/arm32.apk",
+            "asha_scanner_universal.apk" to "https://dl/universal.apk",
+        )
+        assertEquals(
+            "https://dl/arm64.apk",
+            com.ahoura.asha_scanner_ip.ui.ScanViewModel.selectBestApkAssetUrl(assets, listOf("arm64-v8a", "armeabi-v7a"))
+        )
+        assertEquals(
+            "https://dl/arm32.apk",
+            com.ahoura.asha_scanner_ip.ui.ScanViewModel.selectBestApkAssetUrl(assets, listOf("armeabi-v7a"))
+        )
+        assertEquals(
+            "https://dl/default.apk",
+            com.ahoura.asha_scanner_ip.ui.ScanViewModel.selectBestApkAssetUrl(assets, listOf("x86_64"))
+        )
     }
 
     private fun inAnyRange(ip: String, ranges: List<String>): Boolean {

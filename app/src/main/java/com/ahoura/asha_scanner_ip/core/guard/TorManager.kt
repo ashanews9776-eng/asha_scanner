@@ -67,7 +67,7 @@ object TorManager {
      * rung that carries them is remembered per device so the search is paid once.
      */
     const val CHAIN_ARMED_PREF = "tor_chain_armed"
-    const val CHAIN_ARMED_DEFAULT = false
+    const val CHAIN_ARMED_DEFAULT = true
 
     /**
      * Which rung of the AUTO ladder last carried a working circuit.
@@ -129,7 +129,7 @@ object TorManager {
      * take that long — a 45s window would have killed the field log's Meek rung
      * *earlier* than the old fixed budget did.
      */
-    private const val DIRECT_STALL_TIMEOUT_S = 45L
+    private const val DIRECT_STALL_TIMEOUT_S = 75L
     private const val BRIDGE_STALL_TIMEOUT_S = 90L
 
     /**
@@ -146,12 +146,17 @@ object TorManager {
     ): String? = candidates.filter(exists).takeIf { it.isNotEmpty() }?.joinToString(":")
 
     /**
-     * Enables IPv6 in torrc only when a configured bridge explicitly targets an
-     * IPv6 literal (`[addr]:port`). Keeping IPv6 disabled otherwise prevents
-     * Tor from stalling at 85–95% on IPv4-only or broken-IPv6 mobile carriers.
+     * Enables IPv6 in torrc only when a configured bridge explicitly targets a
+     * real IPv6 literal (`[addr]:port`). RFC 3849 placeholder addresses on
+     * `webtunnel` lines (`[2001:db8:...]`) are ignored so IPv4-only mobile
+     * carriers don't stall at 85-95% trying unreachable IPv6 relays.
      */
     internal fun shouldUseIpv6(bridges: List<String>): Boolean =
-        bridges.any { it.contains("[") && it.contains("]") }
+        bridges.any { line ->
+            val lower = line.trim().lowercase()
+            !lower.startsWith("webtunnel ") &&
+                line.contains("[") && line.contains("]")
+        }
 
     /**
      * Absolute ceiling per rung, however well it is progressing.
@@ -163,8 +168,8 @@ object TorManager {
      * Worst case for the whole AUTO ladder is now bounded by the stall detector,
      * not by these: four blocked transports cost 4 × 90s, not 4 × ceiling.
      */
-    private const val DIRECT_TIMEOUT_S = 60L
-    private const val BRIDGE_TIMEOUT_S = 180L
+    private const val DIRECT_TIMEOUT_S = 120L
+    private const val BRIDGE_TIMEOUT_S = 240L
 
     /** Poll interval while waiting for bootstrap. */
     private const val BOOTSTRAP_POLL_MS = 250L
@@ -183,6 +188,7 @@ object TorManager {
     ) {
         AUTO("auto", "Auto", "Tries each method until one connects"),
         DIRECT("direct", "Direct", "No bridge; fastest where Tor is not blocked"),
+        WEBTUNNEL("webtunnel", "WebTunnel", "HTTPS-disguised bridge on port 443"),
         OBFS4("obfs4", "obfs4", "Bridge that hides Tor's traffic shape"),
         MEEK("meek", "Meek", "Rides a CDN; slow but hard to block"),
         SNOWFLAKE("snowflake", "Snowflake", "Volunteer WebRTC proxies"),
@@ -210,6 +216,7 @@ object TorManager {
      */
     private val ladder = listOf(
         Rung(TorMode.DIRECT, DIRECT_TIMEOUT_S),
+        Rung(TorMode.WEBTUNNEL, BRIDGE_TIMEOUT_S),
         Rung(TorMode.MEEK, BRIDGE_TIMEOUT_S),
         Rung(TorMode.OBFS4, BRIDGE_TIMEOUT_S),
         Rung(TorMode.SNOWFLAKE, BRIDGE_TIMEOUT_S),
@@ -243,6 +250,7 @@ object TorManager {
      */
     private val chainedLadder = listOf(
         Rung(TorMode.DIRECT, DIRECT_TIMEOUT_S),
+        Rung(TorMode.WEBTUNNEL, BRIDGE_TIMEOUT_S),
         Rung(TorMode.MEEK, BRIDGE_TIMEOUT_S),
     )
 
@@ -403,6 +411,7 @@ object TorManager {
      */
     private fun transportsFor(context: Context, mode: TorMode): List<String> = when (mode) {
         TorMode.DIRECT, TorMode.AUTO -> emptyList()
+        TorMode.WEBTUNNEL -> listOf("webtunnel")
         TorMode.OBFS4 -> listOf("obfs4")
         TorMode.MEEK -> listOf("meek_lite")
         TorMode.SNOWFLAKE -> listOf("snowflake")
@@ -410,6 +419,7 @@ object TorManager {
     }
 
     private fun bridgeLinesFor(context: Context, mode: TorMode): List<String> = when (mode) {
+        TorMode.WEBTUNNEL -> TorBridges.WEBTUNNEL
         TorMode.OBFS4 -> TorBridges.OBFS4
         TorMode.MEEK -> TorBridges.MEEK
         TorMode.SNOWFLAKE -> TorBridges.SNOWFLAKE
@@ -578,19 +588,15 @@ object TorManager {
             appendLine("ClientBootstrapConsensusAuthorityDownloadInitialDelay 0")
             appendLine("NumEntryGuards 1")
             appendLine("LearnCircuitBuildTimeout 0")
-            // Keep CircuitBuildTimeout shorter than the stall window so Tor
-            // abandons a hung 3rd hop at 95% and retries a fresh circuit instead
-            // of getting killed by the stall detector before retrying once.
+            // Keep CircuitBuildTimeout generous enough for Meek/WebTunnel/Snowflake
+            // in Iran while still bounded by the stall window.
             appendLine(
                 "CircuitBuildTimeout " + when {
-                    mode == TorMode.MEEK || mode == TorMode.SNOWFLAKE -> 75
-                    // Manual is judged by what was actually pasted: a webtunnel or
-                    // meek_lite line pays an HTTP round trip per cell exactly like
-                    // our own Meek rung does, so it needs the same allowance.
+                    mode == TorMode.MEEK || mode == TorMode.WEBTUNNEL || mode == TorMode.SNOWFLAKE -> 105
                     mode == TorMode.MANUAL && transports.any {
                         it == "meek_lite" || it == "webtunnel" || it == "snowflake"
-                    } -> 75
-                    else -> 45
+                    } -> 105
+                    else -> 60
                 }
             )
             // Short keepalive so an idle HTTP-based transport does not have its

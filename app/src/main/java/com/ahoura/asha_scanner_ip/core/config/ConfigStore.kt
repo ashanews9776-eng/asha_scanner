@@ -84,47 +84,62 @@ class ConfigStore(private val context: Context) {
         return profile
     }
 
-    /** Imports multiple links/configs at once, returning how many were added. */
+    /**
+     * Imports multiple links/configs at once, deduplicating against both the
+     * incoming batch and already saved profiles by canonical [ServerIdentity]
+     * (ZedSecure adc83c4), returning how many new servers were added.
+     */
     suspend fun addProfilesBatch(rawLinks: List<String>, customName: String? = null): Int {
         if (rawLinks.isEmpty()) return 0
-        val created = mutableListOf<VpnProfile>()
-        rawLinks.forEachIndexed { idx, raw ->
-            val proxy = runCatching { ProxyParser.parse(raw) }.getOrNull() ?: return@forEachIndexed
-            val baseName = if (rawLinks.size == 1 && !customName.isNullOrBlank()) {
-                customName.trim()
-            } else if (!customName.isNullOrBlank()) {
-                "${customName.trim()} #${idx + 1}"
-            } else {
-                proxy.remark.ifBlank { "${proxy.protocol.displayTag} - ${proxy.address}" }
-            }
-            created += VpnProfile(
-                id = UUID.randomUUID().toString(),
-                name = baseName,
-                raw = raw.trim(),
-                proxy = proxy,
-            )
-        }
-        if (created.isEmpty()) return 0
+        var addedCount = 0
         runCatching {
             context.configDataStore.edit { prefs ->
-                val list = deserializeProfiles(prefs[keyProfilesJson] ?: "[]").toMutableList()
-                list.addAll(0, created)
-                prefs[keyProfilesJson] = serializeProfiles(list)
-                if (prefs[keyActiveProfileId].isNullOrBlank()) {
-                    prefs[keyActiveProfileId] = created.first().id
+                val existing = deserializeProfiles(prefs[keyProfilesJson] ?: "[]").toMutableList()
+                val seenIds = existing.mapTo(HashSet()) {
+                    com.ahoura.asha_scanner_ip.core.parser.ServerIdentity.ofRaw(it.raw).ifBlank { it.raw }
+                }
+                val created = mutableListOf<VpnProfile>()
+                rawLinks.forEachIndexed { idx, raw ->
+                    val trimmed = raw.trim()
+                    val identity = com.ahoura.asha_scanner_ip.core.parser.ServerIdentity.ofRaw(trimmed).ifBlank { trimmed }
+                    if (!seenIds.add(identity)) return@forEachIndexed
+                    val proxy = runCatching { ProxyParser.parse(trimmed) }.getOrNull() ?: return@forEachIndexed
+                    val baseName = if (rawLinks.size == 1 && !customName.isNullOrBlank()) {
+                        customName.trim()
+                    } else if (!customName.isNullOrBlank()) {
+                        "${customName.trim()} #${idx + 1}"
+                    } else {
+                        proxy.remark.ifBlank { "${proxy.protocol.displayTag} - ${proxy.address}" }
+                    }
+                    created += VpnProfile(
+                        id = UUID.randomUUID().toString(),
+                        name = baseName,
+                        raw = trimmed,
+                        proxy = proxy,
+                    )
+                }
+                if (created.isNotEmpty()) {
+                    existing.addAll(0, created)
+                    prefs[keyProfilesJson] = serializeProfiles(existing)
+                    if (prefs[keyActiveProfileId].isNullOrBlank()) {
+                        prefs[keyActiveProfileId] = created.first().id
+                    }
+                    addedCount = created.size
                 }
             }
         }
-        return created.size
+        return addedCount
     }
 
     /**
-     * Automatically adds 5 optimized Aether v2.4 smart profiles to the store
-     * (MASQUE, WOM, WireGuard, GOOL, MIM) without requiring manual link creation.
+     * Automatically adds 6 optimized Aether smart profiles to the store
+     * (MASQUE, MASQUE with a German exit via Aether v2.5's --handshake-via,
+     * WOM, WireGuard, GOOL, MIM) without requiring manual link creation.
      */
     suspend fun addAutoAetherProfiles(): List<VpnProfile> {
         val templates = listOf(
             Triple("🚀 Aether MASQUE (QUIC H3)", "masque", "aether://?protocol=masque&transport=h3&scan=balanced#Aether%20MASQUE"),
+            Triple("🇩🇪 Aether MASQUE · Germany exit", "masque", "aether://?protocol=masque&transport=h3&scan=balanced&via=DE#Aether%20MASQUE%20DE"),
             Triple("🛡️ Aether WOM (WireGuard over MASQUE)", "wom", "aether://?protocol=wom&transport=h3&scan=balanced#Aether%20WOM"),
             Triple("🔑 Aether WireGuard (Anti-DPI)", "wireguard", "aether://?protocol=wg&scan=balanced#Aether%20WireGuard"),
             Triple("🔄 Aether GOOL (WARP-in-WARP)", "gool", "aether://?protocol=gool&scan=balanced#Aether%20GOOL"),
@@ -271,23 +286,40 @@ class ConfigStore(private val context: Context) {
 
     /**
      * Replaces all profiles owned by [subscriptionId] with [rawLinks], preserving
-     * manually added profiles and other subscriptions untouched.
+     * manually added profiles, other subscriptions, and any per-server clean IP /
+     * chain selection / active selection for servers whose [ServerIdentity] stayed
+     * the same across the refresh.
      */
     suspend fun replaceSubscriptionProfiles(subscriptionId: String, rawLinks: List<String>): List<VpnProfile> {
-        val imported = rawLinks.mapNotNull { raw ->
-            val proxy = runCatching { ProxyParser.parse(raw) }.getOrNull() ?: return@mapNotNull null
-            VpnProfile(
-                id = UUID.randomUUID().toString(),
-                name = proxy.remark.ifBlank { "${proxy.protocol.displayTag} - ${proxy.address}" },
-                raw = raw.trim(),
-                proxy = proxy,
-                subscriptionId = subscriptionId,
-            )
-        }
+        var finalImported: List<VpnProfile> = emptyList()
         runCatching {
             context.configDataStore.edit { prefs ->
                 val existing = deserializeProfiles(prefs[keyProfilesJson] ?: "[]")
                 val oldActiveId = prefs[keyActiveProfileId]
+                val previousOwned = existing.filter { it.subscriptionId == subscriptionId }
+                val prevByIdentity = previousOwned.associateBy {
+                    com.ahoura.asha_scanner_ip.core.parser.ServerIdentity.ofRaw(it.raw).ifBlank { it.raw }
+                }
+
+                val seen = HashSet<String>()
+                val imported = rawLinks.mapNotNull { raw ->
+                    val trimmed = raw.trim()
+                    val identity = com.ahoura.asha_scanner_ip.core.parser.ServerIdentity.ofRaw(trimmed).ifBlank { trimmed }
+                    if (!seen.add(identity)) return@mapNotNull null
+                    val proxy = runCatching { ProxyParser.parse(trimmed) }.getOrNull() ?: return@mapNotNull null
+                    val prev = prevByIdentity[identity]
+                    VpnProfile(
+                        id = prev?.id ?: UUID.randomUUID().toString(),
+                        name = proxy.remark.ifBlank { "${proxy.protocol.displayTag} - ${proxy.address}" },
+                        raw = trimmed,
+                        proxy = proxy,
+                        cleanIp = prev?.cleanIp,
+                        pingMs = prev?.pingMs,
+                        subscriptionId = subscriptionId,
+                        chainViaProfileId = prev?.chainViaProfileId,
+                    )
+                }
+                finalImported = imported
                 val kept = existing.filterNot { it.subscriptionId == subscriptionId }
                 val merged = imported + kept
                 prefs[keyProfilesJson] = serializeProfiles(merged)
@@ -296,7 +328,7 @@ class ConfigStore(private val context: Context) {
                 }
             }
         }
-        return imported
+        return finalImported
     }
 
     suspend fun deleteSubscription(subscriptionId: String) {
@@ -354,27 +386,31 @@ class ConfigStore(private val context: Context) {
 
         fun deserializeProfiles(json: String): List<VpnProfile> {
             val result = mutableListOf<VpnProfile>()
-            try {
-                val array = JSONArray(json)
-                for (i in 0 until array.length()) {
-                    val obj = array.getJSONObject(i)
-                    val raw = obj.getString("raw")
-                    val proxy = runCatching { ProxyParser.parse(raw) }.getOrNull() ?: continue
+            val array = runCatching { JSONArray(json) }.getOrNull() ?: return result
+            // ZedSecure f1be7a0: salvage every valid entry even if one saved
+            // profile is damaged or fails to parse.
+            for (i in 0 until array.length()) {
+                runCatching {
+                    val obj = array.optJSONObject(i) ?: return@runCatching
+                    val raw = obj.optString("raw", "")
+                    if (raw.isBlank()) return@runCatching
+                    val proxy = ProxyParser.parse(raw)
+                    val id = obj.optString("id", "").ifBlank { UUID.randomUUID().toString() }
                     result.add(
                         VpnProfile(
-                            id = obj.getString("id"),
-                            name = obj.optString("name", proxy.remark),
+                            id = id,
+                            name = obj.optString("name", proxy.remark).ifBlank { proxy.remark },
                             raw = raw,
                             proxy = proxy,
-                            cleanIp = if (obj.has("cleanIp") && !obj.isNull("cleanIp")) obj.getString("cleanIp") else null,
-                            pingMs = if (obj.has("pingMs") && !obj.isNull("pingMs")) obj.getLong("pingMs") else null,
+                            cleanIp = if (obj.has("cleanIp") && !obj.isNull("cleanIp")) obj.optString("cleanIp").ifBlank { null } else null,
+                            pingMs = if (obj.has("pingMs") && !obj.isNull("pingMs")) obj.optLong("pingMs") else null,
                             timestamp = obj.optLong("timestamp", 0L),
-                            subscriptionId = if (obj.has("subscriptionId") && !obj.isNull("subscriptionId")) obj.getString("subscriptionId") else null,
-                            chainViaProfileId = if (obj.has("chainViaProfileId") && !obj.isNull("chainViaProfileId")) obj.getString("chainViaProfileId") else null,
+                            subscriptionId = if (obj.has("subscriptionId") && !obj.isNull("subscriptionId")) obj.optString("subscriptionId").ifBlank { null } else null,
+                            chainViaProfileId = if (obj.has("chainViaProfileId") && !obj.isNull("chainViaProfileId")) obj.optString("chainViaProfileId").ifBlank { null } else null,
                         )
                     )
                 }
-            } catch (_: Exception) {}
+            }
             return result
         }
 
@@ -394,6 +430,7 @@ class ConfigStore(private val context: Context) {
                 if (sub.expireAt != null) obj.put("expireAt", sub.expireAt)
                 if (sub.title != null) obj.put("title", sub.title)
                 if (sub.updateIntervalHours != null) obj.put("updateIntervalHours", sub.updateIntervalHours)
+                if (sub.userAgent.isNotBlank()) obj.put("userAgent", sub.userAgent)
                 array.put(obj)
             }
             return array.toString()
@@ -401,28 +438,31 @@ class ConfigStore(private val context: Context) {
 
         fun deserializeSubscriptions(json: String): List<Subscription> {
             val result = mutableListOf<Subscription>()
-            try {
-                val array = JSONArray(json)
-                for (i in 0 until array.length()) {
-                    val obj = array.getJSONObject(i)
+            val array = runCatching { JSONArray(json) }.getOrNull() ?: return result
+            for (i in 0 until array.length()) {
+                runCatching {
+                    val obj = array.optJSONObject(i) ?: return@runCatching
+                    val url = obj.optString("url", "")
+                    if (url.isBlank()) return@runCatching
                     result.add(
                         Subscription(
-                            id = obj.getString("id"),
+                            id = obj.optString("id", "").ifBlank { UUID.randomUUID().toString() },
                             name = obj.optString("name", ""),
-                            url = obj.getString("url"),
+                            url = url,
                             enabled = obj.optBoolean("enabled", true),
                             lastUpdated = obj.optLong("lastUpdated", 0L),
                             serverCount = obj.optInt("serverCount", 0),
-                            upload = if (obj.has("upload") && !obj.isNull("upload")) obj.getLong("upload") else null,
-                            download = if (obj.has("download") && !obj.isNull("download")) obj.getLong("download") else null,
-                            total = if (obj.has("total") && !obj.isNull("total")) obj.getLong("total") else null,
-                            expireAt = if (obj.has("expireAt") && !obj.isNull("expireAt")) obj.getLong("expireAt") else null,
-                            title = if (obj.has("title") && !obj.isNull("title")) obj.getString("title") else null,
-                            updateIntervalHours = if (obj.has("updateIntervalHours") && !obj.isNull("updateIntervalHours")) obj.getInt("updateIntervalHours") else null,
+                            upload = if (obj.has("upload") && !obj.isNull("upload")) obj.optLong("upload") else null,
+                            download = if (obj.has("download") && !obj.isNull("download")) obj.optLong("download") else null,
+                            total = if (obj.has("total") && !obj.isNull("total")) obj.optLong("total") else null,
+                            expireAt = if (obj.has("expireAt") && !obj.isNull("expireAt")) obj.optLong("expireAt") else null,
+                            title = if (obj.has("title") && !obj.isNull("title")) obj.optString("title").ifBlank { null } else null,
+                            updateIntervalHours = if (obj.has("updateIntervalHours") && !obj.isNull("updateIntervalHours")) obj.optInt("updateIntervalHours") else null,
+                            userAgent = obj.optString("userAgent", ""),
                         )
                     )
                 }
-            } catch (_: Exception) {}
+            }
             return result
         }
     }

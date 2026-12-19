@@ -147,6 +147,7 @@ fun ConfigManagerBottomSheet(
     // Subscription add states
     var subUrlInput by remember { mutableStateOf("") }
     var subNameInput by remember { mutableStateOf("") }
+    var subUaInput by remember { mutableStateOf("") }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -442,6 +443,12 @@ fun ConfigManagerBottomSheet(
                                     onValueChange = { subNameInput = it },
                                     placeholder = s.subscriptionNamePlaceholder,
                                 )
+                                KvInput(
+                                    label = "ua",
+                                    value = subUaInput,
+                                    onValueChange = { subUaInput = it },
+                                    placeholder = s.subscriptionUserAgentPlaceholder,
+                                )
                                 val canAddSub = subUrlInput.trim().startsWith("http://", true) ||
                                     subUrlInput.trim().startsWith("https://", true)
                                 ScanButton(
@@ -450,10 +457,15 @@ fun ConfigManagerBottomSheet(
                                     active = canAddSub && !isRefreshingSubs,
                                     onClick = {
                                         if (canAddSub && !isRefreshingSubs) {
-                                            vm.addAndFetchSubscription(subUrlInput, subNameInput.ifBlank { null }) { count ->
+                                            vm.addAndFetchSubscription(
+                                                url = subUrlInput,
+                                                customName = subNameInput.ifBlank { null },
+                                                customUserAgent = subUaInput.ifBlank { null },
+                                            ) { count ->
                                                 if (count > 0) {
                                                     subUrlInput = ""
                                                     subNameInput = ""
+                                                    subUaInput = ""
                                                 }
                                             }
                                         }

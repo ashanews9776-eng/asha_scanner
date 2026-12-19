@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -38,6 +39,14 @@ type TunnelOptions struct {
 	SocksPort     int
 	HttpPort      int
 	SystemVpnMode bool
+	// HandshakeVia is Aether v2.5's --handshake-via: a two-letter region
+	// (Psiphon is started there) or a socks5:// / http:// proxy. The HTTP/3
+	// handshake goes through it, then the flow migrates to this line, so the
+	// exit stays in that country at full speed. MASQUE-family only.
+	HandshakeVia string
+	// Nat64 is Aether v2.5's --nat64 for WOM/gool: auto, off, NL, GB, FI,
+	// US, a list such as "NL,GB", or /96 prefixes. It picks the exit country.
+	Nat64 string
 }
 
 // DefaultTunnelOptions creates default settings.
@@ -211,7 +220,7 @@ func (m *Manager) Connect() error {
 		_ = os.MkdirAll(configDir, 0o700)
 		idFile := filepath.Join(configDir, "uac-pow.toml")
 
-		// ── Per-transport CLI mapping (v2.4.0 flags) ──────────────────────
+		// ── Per-transport CLI mapping (Aether v2.5.0 flags) ───────────────
 		// tun2socks always dials socksTargetPort (10822); each transport is
 		// arranged so its EXIT proxy listens there:
 		//   pow      → psiphon chain served on --psiphon-bind 10822; the
@@ -268,6 +277,26 @@ func (m *Manager) Connect() error {
 			args = append(args, "--psiphon-bin", psiphonBin,
 				"--psiphon-dir", filepath.Join(configDir, "psiphon"))
 		}
+		// Aether v2.5.0: foreign exit via an HTTP/3 handshake helper, and the
+		// NAT64 country for WOM/gool. Only for the transports that accept them
+		// — the CLI refuses to start on a flag it cannot use.
+		if via := NormalizeHandshakeVia(m.opts.HandshakeVia); via != "" && handshakeViaProto(proto) {
+			args = append(args, "--handshake-via", via)
+			if !strings.Contains(via, "://") {
+				// A region starts psiphon-tunnel-core; its default port 1821
+				// may be taken, so give it a free one, and its own data dir.
+				if psiphonBin := FindBinary("psiphon-tunnel-core"); psiphonBin != "" {
+					args = append(args, "--psiphon-bin", psiphonBin)
+				}
+				args = append(args, "--psiphon-dir", filepath.Join(configDir, "psiphon"))
+				if port := freeLoopbackPort(); port > 0 {
+					args = append(args, "--psiphon-bind", fmt.Sprintf("127.0.0.1:%d", port))
+				}
+			}
+		}
+		if n := NormalizeNat64(m.opts.Nat64); n != "" && n != "auto" && (proto == "wom" || proto == "gool") {
+			args = append(args, "--nat64", n)
+		}
 		if proto == "tor" {
 			if lyrebirdBin := FindBinary("lyrebird"); lyrebirdBin != "" {
 				args = append(args, "--tor-pt", "lyrebird="+lyrebirdBin)
@@ -276,7 +305,7 @@ func (m *Manager) Connect() error {
 		}
 
 		// ── WARP peer selection (tunnel transports only) ───────────────────
-		// The v2.4.0 core scans ~297 gateways and picks the best endpoint —
+		// The core scans ~297 gateways and picks the best endpoint —
 		// a scanned clean HTTPS IP is NOT a WARP UDP endpoint and would break
 		// the handshake. Only pass --peer when CleanIP is a genuine
 		// WARP-range endpoint, and never for the tunnel-less modes.
@@ -1196,4 +1225,85 @@ func socksTunnelWorks(port int) bool {
 	}
 	_ = tlsConn.Close()
 	return true
+}
+
+// handshakeViaProto reports whether a transport's (outer) hop is an HTTP/3
+// MASQUE handshake, the only kind --handshake-via can carry.
+func handshakeViaProto(proto string) bool {
+	switch proto {
+	case "masque", "mim", "wom", "gool":
+		return true
+	}
+	return false
+}
+
+var countryCode = regexp.MustCompile(`^[A-Za-z]{2}$`)
+
+// NormalizeHandshakeVia returns a valid --handshake-via value, or "" when the
+// input is empty, "off" or not something Aether accepts (a two-letter region,
+// or a socks5://, socks5h:// or http:// proxy URL).
+func NormalizeHandshakeVia(raw string) string {
+	v := strings.TrimSpace(raw)
+	if v == "" || strings.EqualFold(v, "off") {
+		return ""
+	}
+	if countryCode.MatchString(v) {
+		return strings.ToUpper(v)
+	}
+	l := strings.ToLower(v)
+	if strings.HasPrefix(l, "socks5://") || strings.HasPrefix(l, "socks5h://") || strings.HasPrefix(l, "http://") {
+		if strings.ContainsAny(v, " \t\n") {
+			return ""
+		}
+		return v
+	}
+	return ""
+}
+
+// nat64Countries are the countries Aether v2.5.0 has public NAT64s in.
+var nat64Countries = map[string]bool{"NL": true, "GB": true, "FI": true, "US": true}
+
+// NormalizeNat64 returns a valid --nat64 value ("auto", "off", upper-cased
+// country codes, or /96 prefixes), or "" when the input is not one.
+func NormalizeNat64(raw string) string {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return ""
+	}
+	if l := strings.ToLower(v); l == "auto" || l == "off" {
+		return l
+	}
+	var countries, prefixes []string
+	for _, part := range strings.Split(v, ",") {
+		part = strings.TrimSpace(part)
+		switch {
+		case part == "":
+		case nat64Countries[strings.ToUpper(part)]:
+			// Aether refuses (and exits on) a country it has no NAT64 in.
+			countries = append(countries, strings.ToUpper(part))
+		case strings.HasSuffix(part, "/96") && strings.Contains(part, ":"):
+			if _, _, err := net.ParseCIDR(part); err != nil {
+				return ""
+			}
+			prefixes = append(prefixes, part)
+		default:
+			return ""
+		}
+	}
+	switch {
+	case len(countries) > 0 && len(prefixes) == 0:
+		return strings.Join(countries, ",")
+	case len(prefixes) > 0 && len(countries) == 0:
+		return strings.Join(prefixes, ",")
+	}
+	return ""
+}
+
+func freeLoopbackPort() int {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return 0
+	}
+	defer l.Close()
+	return l.Addr().(*net.TCPAddr).Port
 }

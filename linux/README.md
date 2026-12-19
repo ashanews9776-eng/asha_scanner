@@ -17,7 +17,7 @@
   * **دو زبانه فوری:** دکمه تغییر آنی زبان به **فارسی (RTL)** یا **English (LTR)** با فونت زیبای وزیرمتن (Vazirmatn).
 
 * 🛡️ **امکانات VPN و تونل‌سازی لینوکس:**
-  * **پروتکل‌های چندگانه:** Asha PoW ،Aether v2.4 ،MASQUE ،WOM ،WireGuard ،GOOL ،Psiphon ،Tor ،SHARD و Custom Proxy.
+  * **پروتکل‌های چندگانه:** Asha PoW ،Aether v2.5 ،MASQUE ،WOM ،WireGuard ،GOOL ،Psiphon ،Tor ،SHARD و Custom Proxy.
   * **دور زدن سایت‌های ایرانی (Bypass Iranian Sites):** تزریق خودکار روت مستقیم به Gateway فیزیکی برای تمام رنج‌های بانکی و دامنه‌های `.ir` (`geoip-iran.cidr`).
   * **کلید قطع اضطراری (Kill Switch):** جلوگیری از نشت IP در صورت قطع تونل.
   * **تله‌متری زنده:** پینگ لحظه‌ای، سرعت دانلود/آپلود و دیتاسنتر خروجی.

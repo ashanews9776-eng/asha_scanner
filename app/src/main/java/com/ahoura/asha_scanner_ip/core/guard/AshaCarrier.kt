@@ -7,8 +7,9 @@ import android.telephony.TelephonyManager
 
 /**
  * Carrier classification for cellular and fixed networks.
- * Hamrah Aval (MCI, MCC 43211) blocks UDP WireGuard and HTTP/3 entirely;
- * it requires MASQUE over HTTP/2 TCP + TLS ClientHello fragmentation.
+ * Hamrah Aval (MCI, MCC 43211) blocks/throttles UDP WireGuard and HTTP/3;
+ * it requires MASQUE over HTTP/2 TCP without H2 ClientHello fragmentation
+ * (which MCI's DPI actively resets).
  */
 object AshaCarrier {
 
@@ -16,25 +17,53 @@ object AshaCarrier {
 
     fun carrierClass(context: Context): String {
         val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-        val activeNetwork = connectivity?.activeNetwork
-        val caps = activeNetwork?.let { connectivity.getNetworkCapabilities(it) }
+        val physicalCaps = resolvePhysicalCapabilities(connectivity)
 
-        val isCellular = caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
-        val isWifi = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
-        val isEthernet = caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true
+        val isCellular = physicalCaps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
+        val isWifi = physicalCaps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+        val isEthernet = physicalCaps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true
+
+        if (isWifi || isEthernet) {
+            // Wi-Fi / Ethernet uses the router's ISP, NOT the device's cellular SIM;
+            // checking simOperator here misclassified home/office Wi-Fi users with
+            // an MCI SIM as "mci".
+            return "fixed"
+        }
 
         if (isCellular) {
             return checkTelephony(context)
         }
 
-        if (isWifi || isEthernet) {
-            // Wi-Fi / Ethernet uses the router's ISP, NOT the device's cellular SIM;
-            // checking simOperator here misclassified home/office Wi-Fi users with
-            // an MCI SIM as "mci" and disabled H2/API TLS fragmentation.
-            return "fixed"
-        }
-
         return checkTelephony(context)
+    }
+
+    /**
+     * Finds the active physical (non-VPN) network's capabilities so reconnects
+     * while a VPN interface is still up do not hide TRANSPORT_CELLULAR / WIFI.
+     */
+    private fun resolvePhysicalCapabilities(cm: ConnectivityManager?): NetworkCapabilities? {
+        if (cm == null) return null
+        val activeCaps = cm.activeNetwork?.let { runCatching { cm.getNetworkCapabilities(it) }.getOrNull() }
+        if (activeCaps != null && !activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+            return activeCaps
+        }
+        var wifiFallback: NetworkCapabilities? = null
+        var cellFallback: NetworkCapabilities? = null
+        @Suppress("DEPRECATION")
+        val all = runCatching { cm.allNetworks }.getOrNull().orEmpty()
+        for (net in all) {
+            val caps = runCatching { cm.getNetworkCapabilities(net) }.getOrNull() ?: continue
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
+            if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) continue
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+            ) {
+                wifiFallback = caps
+            } else if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) {
+                cellFallback = caps
+            }
+        }
+        return wifiFallback ?: cellFallback ?: activeCaps
     }
 
     private fun checkTelephony(context: Context): String {

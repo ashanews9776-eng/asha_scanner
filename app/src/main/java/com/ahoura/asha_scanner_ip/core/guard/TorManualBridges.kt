@@ -65,8 +65,8 @@ internal object TorManualBridges {
         "meek-lite" to "meek_lite",
     )
 
-    /** Hard cap on lines, so a pasted wall of text cannot become a 200-bridge torrc. */
-    private const val MAX_LINES = 8
+    /** Generous cap (raised from 8 -> 32 per ZedSecure 9697239) so multi-bridge packs aren't truncated. */
+    private const val MAX_LINES = 32
 
     private val IPV4 = Regex("""^\d{1,3}(?:\.\d{1,3}){3}$""")
     private val IPV6_BRACKETED = Regex("""^\[[0-9a-fA-F:.]+]$""")

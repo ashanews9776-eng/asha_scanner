@@ -23,12 +23,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Place
@@ -116,6 +117,7 @@ fun HomeScreen(
     val state by vm.state.collectAsStateWithLifecycle()
     val vpnStats by vm.vpnStats.collectAsStateWithLifecycle()
     val appTheme by vm.appTheme.collectAsStateWithLifecycle()
+    val manualUpdateState by vm.manualUpdateState.collectAsStateWithLifecycle()
     val scrollState = rememberScrollState()
 
     Column(
@@ -133,7 +135,7 @@ fun HomeScreen(
         ) {
             Column(Modifier.weight(1f)) {
                 Text(
-                    text = if (fa) "آشا اسکنر" else "Asha Scanner",
+                    text = if (fa) "اَشا اسکنر" else "Asha Scanner",
                     color = TextPrimaryC,
                     fontFamily = displayFamily(lang),
                     fontSize = 22.sp,
@@ -173,6 +175,58 @@ fun HomeScreen(
         }
 
         Spacer(Modifier.height(12.dp))
+
+        // ── Persistent Update Banner (shows whenever a newer GitHub release is found) ──
+        val pendingUpdate = manualUpdateState as? com.ahoura.asha_scanner_ip.ui.ScanViewModel.ManualUpdateState.Available
+        if (pendingUpdate != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(AccentMuted)
+                    .border(1.dp, AccentBorder.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
+                    .clickable { vm.showPendingUpdateDialog() }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    Modifier
+                        .size(32.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Accent.copy(alpha = 0.18f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Default.Download, contentDescription = null, tint = Accent, modifier = Modifier.size(18.dp))
+                }
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = "${s.settingsUpdateAvailable} (${pendingUpdate.version})",
+                        color = Accent,
+                        fontFamily = displayFamily(lang),
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = s.settingsDownloadUpdate,
+                        color = TextSecondaryC,
+                        fontFamily = bodyFamily(lang),
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Icon(
+                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = Accent,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+        }
 
         // ── Live Carrier / Status Strip ───────────────────────────────────────
         Row(
@@ -385,7 +439,7 @@ fun HomeScreen(
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
-                                imageVector = Icons.Default.ChevronRight,
+                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                                 contentDescription = null,
                                 tint = if (isConnected) OnAccent else TextPrimaryC,
                                 modifier = Modifier.size(20.dp),
@@ -740,7 +794,7 @@ private fun UtilityListRow(
             )
         }
         Spacer(Modifier.width(8.dp))
-        Icon(Icons.Default.ChevronRight, null, tint = TextMutedC, modifier = Modifier.size(20.dp))
+        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = TextMutedC, modifier = Modifier.size(20.dp))
     }
 }
 

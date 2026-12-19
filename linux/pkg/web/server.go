@@ -234,6 +234,9 @@ func (s *Server) handleVpnConnect(w http.ResponseWriter, r *http.Request) {
 		ProxyLink  string `json:"proxyLink"`
 		BypassIran bool   `json:"bypassIran"`
 		KillSwitch bool   `json:"killSwitch"`
+		// Aether v2.5.0 options (ignored by transports that cannot use them).
+		HandshakeVia string `json:"handshakeVia"`
+		Nat64        string `json:"nat64"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
 
@@ -257,6 +260,8 @@ func (s *Server) handleVpnConnect(w http.ResponseWriter, r *http.Request) {
 	opts.CleanIP = req.CleanIP
 	opts.BypassIran = req.BypassIran
 	opts.KillSwitch = req.KillSwitch
+	opts.HandshakeVia = req.HandshakeVia
+	opts.Nat64 = req.Nat64
 	if req.ProxyLink != "" {
 		p, err := parser.Parse(req.ProxyLink)
 		if err != nil {

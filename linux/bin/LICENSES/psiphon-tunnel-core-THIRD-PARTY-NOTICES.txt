@@ -1,5 +1,5 @@
 Third-party notices for psiphon-tunnel-core
-Built by go1.26.10-X:nodwarf5 for linux/amd64
+Built by go1.26.3 for linux/amd64
 
 psiphon-tunnel-core links the Go standard library and the 70 Go modules below,
 the modules outside its own that `go list -deps` gives a package of
@@ -81,8 +81,8 @@ Modules:
   tailscale.com v1.58.2
 
 ================================================================================
-Go standard library go1.26.10-X:nodwarf5
-Source: /usr/share/licenses/golang/LICENSE of the system's golang package
+Go standard library go1.26.3
+Source: the Go toolchain
 
 --- LICENSE ---
 Copyright 2009 The Go Authors.
@@ -2585,7 +2585,7 @@ golang.org/x/crypto v0.48.0
 Source: vendor/golang.org/x/crypto in the source tree
 
 --- LICENSE ---
-(The same text as Go standard library go1.26.10-X:nodwarf5, LICENSE, above.)
+(The same text as Go standard library go1.26.3, LICENSE, above.)
 
 ================================================================================
 golang.org/x/exp v0.0.0-20240110193028-0dcbfd608b1e
@@ -2599,35 +2599,35 @@ golang.org/x/net v0.50.0
 Source: vendor/golang.org/x/net in the source tree
 
 --- LICENSE ---
-(The same text as Go standard library go1.26.10-X:nodwarf5, LICENSE, above.)
+(The same text as Go standard library go1.26.3, LICENSE, above.)
 
 ================================================================================
 golang.org/x/sync v0.19.0
 Source: vendor/golang.org/x/sync in the source tree
 
 --- LICENSE ---
-(The same text as Go standard library go1.26.10-X:nodwarf5, LICENSE, above.)
+(The same text as Go standard library go1.26.3, LICENSE, above.)
 
 ================================================================================
 golang.org/x/sys v0.42.0
 Source: vendor/golang.org/x/sys in the source tree
 
 --- LICENSE ---
-(The same text as Go standard library go1.26.10-X:nodwarf5, LICENSE, above.)
+(The same text as Go standard library go1.26.3, LICENSE, above.)
 
 ================================================================================
 golang.org/x/text v0.34.0
 Source: vendor/golang.org/x/text in the source tree
 
 --- LICENSE ---
-(The same text as Go standard library go1.26.10-X:nodwarf5, LICENSE, above.)
+(The same text as Go standard library go1.26.3, LICENSE, above.)
 
 ================================================================================
 golang.org/x/time v0.10.0
 Source: vendor/golang.org/x/time in the source tree
 
 --- LICENSE ---
-(The same text as Go standard library go1.26.10-X:nodwarf5, LICENSE, above.)
+(The same text as Go standard library go1.26.3, LICENSE, above.)
 
 ================================================================================
 golang.zx2c4.com/wireguard v0.0.0-20230325221338-052af4a8072b

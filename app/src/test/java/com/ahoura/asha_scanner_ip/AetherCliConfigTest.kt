@@ -8,7 +8,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Locks the v2.4.0 CLI flag surface: flag names are the release's exact
+ * Locks the Aether CLI flag surface (unchanged from v2.4.0 in v2.5.0; the
+ * v2.5.0 additions are in AetherV25OptionsTest): flag names are the release's exact
  * contract (`--api-address` NOT the removed `--enroll-address`; no
  * `--no-fragment`/`--api-fragment`), optional fields emit nothing when unset,
  * and fragmentation is OFF unless explicitly enabled — all per the Aether

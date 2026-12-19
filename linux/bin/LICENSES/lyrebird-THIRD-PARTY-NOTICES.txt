@@ -1,5 +1,5 @@
 Third-party notices for lyrebird
-Built by go1.26.10-X:nodwarf5 for linux/amd64
+Built by go1.27.5-X:nodwarf5 for linux/amd64
 
 lyrebird links the Go standard library and the 61 Go modules below,
 the modules outside its own that `go list -deps` gives a package of
@@ -72,7 +72,7 @@ Modules:
   golang.org/x/text v0.22.0
 
 ================================================================================
-Go standard library go1.26.10-X:nodwarf5
+Go standard library go1.27.5-X:nodwarf5
 Source: /usr/share/licenses/golang/LICENSE of the system's golang package
 
 --- LICENSE ---
@@ -2075,25 +2075,25 @@ golang.org/x/crypto v0.33.0
 Source: the module cache
 
 --- LICENSE ---
-(The same text as Go standard library go1.26.10-X:nodwarf5, LICENSE, above.)
+(The same text as Go standard library go1.27.5-X:nodwarf5, LICENSE, above.)
 
 ================================================================================
 golang.org/x/net v0.35.0
 Source: the module cache
 
 --- LICENSE ---
-(The same text as Go standard library go1.26.10-X:nodwarf5, LICENSE, above.)
+(The same text as Go standard library go1.27.5-X:nodwarf5, LICENSE, above.)
 
 ================================================================================
 golang.org/x/sys v0.30.0
 Source: the module cache
 
 --- LICENSE ---
-(The same text as Go standard library go1.26.10-X:nodwarf5, LICENSE, above.)
+(The same text as Go standard library go1.27.5-X:nodwarf5, LICENSE, above.)
 
 ================================================================================
 golang.org/x/text v0.22.0
 Source: the module cache
 
 --- LICENSE ---
-(The same text as Go standard library go1.26.10-X:nodwarf5, LICENSE, above.)
+(The same text as Go standard library go1.27.5-X:nodwarf5, LICENSE, above.)

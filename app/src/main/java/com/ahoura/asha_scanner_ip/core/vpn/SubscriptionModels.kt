@@ -20,10 +20,19 @@ data class Subscription(
     val expireAt: Long? = null,       // Unix timestamp in seconds
     val title: String? = null,        // Profile-Title header if sent by server
     val updateIntervalHours: Int? = null,
+    val userAgent: String = "",       // Optional custom User-Agent for WAF-protected panels
 ) {
     /** Total consumed bytes (upload + download), or null if server sent neither. */
     val used: Long?
         get() = if (upload == null && download == null) null else (upload ?: 0L) + (download ?: 0L)
+
+    /** True when this enabled subscription's update interval has elapsed. */
+    fun isDueForRefresh(nowMillis: Long = System.currentTimeMillis()): Boolean {
+        if (!enabled) return false
+        if (lastUpdated <= 0L) return true
+        val intervalMs = (updateIntervalHours ?: 24).coerceIn(1, 720) * 3_600_000L
+        return (nowMillis - lastUpdated) >= intervalMs
+    }
 
     /** Display title preferring explicit user name, then server Profile-Title, then URL host. */
     val displayTitle: String

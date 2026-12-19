@@ -83,7 +83,12 @@ object XrayConfigBuilder {
         }
 
         val root = JSONObject()
-        root.put("log", JSONObject().put("loglevel", "warning"))
+        root.put(
+            "log",
+            JSONObject()
+                .put("logLevel", "warning")
+                .put("access", "none")
+        )
 
         val inbounds = JSONArray()
         if (includeTun) {
@@ -144,14 +149,27 @@ object XrayConfigBuilder {
         }
 
         if (useFragment) {
+            val recipe = antiDpi?.parseRecipe()
+            val lenSpec = if (recipe != null && recipe.firstChunk > 0 && recipe.nextChunk > 0) {
+                val lo = minOf(recipe.firstChunk, recipe.nextChunk).coerceIn(10, 512)
+                val hi = maxOf(recipe.firstChunk, recipe.nextChunk).coerceIn(lo, 512)
+                "$lo-$hi"
+            } else {
+                "10-20"
+            }
+            val delayMs = (recipe?.delayMs ?: 10L).coerceIn(1L, 100L)
+            val intervalSpec = if (delayMs <= 2L) "1-5" else "$delayMs-${(delayMs * 2).coerceAtMost(100L)}"
             outbounds.put(JSONObject().apply {
                 put("tag", "fragment")
                 put("protocol", "freedom")
                 put("settings", JSONObject().apply {
                     put("fragment", JSONObject().apply {
                         put("packets", "tlshello")
-                        put("length", "100-200")
-                        put("interval", "1-2")
+                        put("length", lenSpec)
+                        put("interval", intervalSpec)
+                        if (recipe != null && recipe.maxSplit > 0) {
+                            put("maxSplit", recipe.maxSplit.toString())
+                        }
                     })
                 })
                 put("streamSettings", JSONObject().apply {
@@ -164,9 +182,6 @@ object XrayConfigBuilder {
         outbounds.put(JSONObject().apply {
             put("tag", "direct")
             put("protocol", "freedom")
-            put("settings", JSONObject().apply {
-                put("domainStrategy", "UseIP")
-            })
             put("streamSettings", JSONObject().apply {
                 put("sockopt", JSONObject().apply {
                     put("domainStrategy", "UseIP")
@@ -323,12 +338,19 @@ object XrayConfigBuilder {
         listenHost: String,
         includeTun: Boolean,
     ): JSONObject {
-        val root = JSONObject(rawJson)
+        val cleanJson = ImportedListeners.stripJsonComments(rawJson)
+        val root = JSONObject(cleanJson)
+        // Security hardening (ZedSecure de8ca86): never allow imported configs
+        // to expose open listeners on non-loopback interfaces unless LAN sharing is on.
+        if (listenHost != "0.0.0.0") {
+            ImportedListeners.clampXrayToLoopback(root)
+        }
         val inbounds = JSONArray()
         if (includeTun) inbounds.put(buildTunInbound())
         inbounds.put(buildInbound(socksPort, tag = "socks-in", listenHost = listenHost))
         inbounds.put(buildHttpInbound(httpPort, tag = "http-in", listenHost = listenHost))
         root.put("inbounds", inbounds)
+        ImportedListeners.quietAccessLog(root)
 
         // Strip geo categories not present in our trimmed assets to prevent startup errors
         root.optJSONObject("routing")?.let { routing ->
@@ -482,7 +504,11 @@ object XrayConfigBuilder {
                 settings.put("secretKey", proxy.wgPrivateKey)
                 val addrs = proxy.wgAddresses.ifEmpty { listOf("172.16.0.2/32") }
                 settings.put("address", JSONArray(addrs))
-                settings.put("mtu", proxy.wgMtu.coerceIn(1280, 1500))
+                val baseMtu = proxy.wgMtu.coerceIn(1280, 1500)
+                // ZedSecure fada2b8: lower MTU when WireGuard is nested inside another
+                // proxy hop to prevent packet blackholing on mobile carriers.
+                val nestedInTunnel = !dialerProxyOverride.isNullOrBlank() && dialerProxyOverride != "fragment"
+                settings.put("mtu", if (nestedInTunnel) minOf(baseMtu, 1280) else baseMtu)
                 parseWireguardReserved(proxy.wgReserved)?.let { bytes ->
                     settings.put("reserved", JSONArray(bytes))
                 }
@@ -554,6 +580,7 @@ object XrayConfigBuilder {
             put("serverName", proxy.effectiveSni())
             put("allowInsecure", proxy.allowInsecure)
             put("alpn", JSONArray(proxy.alpn.ifEmpty { listOf("h3") }))
+            if (proxy.echConfigList.isNotBlank()) put("echConfigList", proxy.echConfigList)
         })
         put("hysteriaSettings", JSONObject().apply {
             put("version", 2)
@@ -645,6 +672,7 @@ object XrayConfigBuilder {
                 if (effectiveFingerprint.isNotBlank()) put("fingerprint", effectiveFingerprint)
                 if (effectiveAlpn.isNotEmpty()) put("alpn", JSONArray(effectiveAlpn))
                 if (effectiveCipherSuites.isNotBlank()) put("cipherSuites", effectiveCipherSuites)
+                if (proxy.echConfigList.isNotBlank()) put("echConfigList", proxy.echConfigList)
             })
             "reality" -> stream.put("realitySettings", JSONObject().apply {
                 put("serverName", effectiveSni)
@@ -652,6 +680,7 @@ object XrayConfigBuilder {
                 if (proxy.publicKey.isNotBlank()) put("publicKey", proxy.publicKey)
                 if (proxy.shortId.isNotBlank()) put("shortId", proxy.shortId)
                 if (proxy.spiderX.isNotBlank()) put("spiderX", proxy.spiderX)
+                if (proxy.mldsa65Verify.isNotBlank()) put("mldsa65Verify", proxy.mldsa65Verify)
             })
         }
 
@@ -671,9 +700,10 @@ object XrayConfigBuilder {
                     })
                 }
             }
-            "ws" -> stream.put("wsSettings", JSONObject().apply {
+            "ws", "websocket" -> stream.put("wsSettings", JSONObject().apply {
                 put("path", proxy.path.ifBlank { "/" })
-                if (realHost.isNotBlank()) put("headers", JSONObject().put("Host", realHost))
+                // Xray 26+ top-level wsSettings.host (ZedSecure 15c727b)
+                if (realHost.isNotBlank()) put("host", realHost)
             })
             "httpupgrade" -> stream.put("httpupgradeSettings", JSONObject().apply {
                 put("path", proxy.path.ifBlank { "/" })
@@ -688,9 +718,13 @@ object XrayConfigBuilder {
                     put("path", proxy.path.ifBlank { "/" })
                     if (realHost.isNotBlank()) put("host", realHost)
                     if (proxy.mode.isNotBlank()) put("mode", proxy.mode)
+                    if (proxy.xhttpExtra.isNotBlank()) {
+                        runCatching { JSONObject(proxy.xhttpExtra) }.getOrNull()?.let { extraObj ->
+                            put("extra", extraObj)
+                        }
+                    }
                 }
                 stream.put("xhttpSettings", xhttpObj)
-                stream.put("splithttpSettings", xhttpObj)
             }
             "http", "h2" -> stream.put("httpSettings", JSONObject().apply {
                 put("path", proxy.path.ifBlank { "/" })

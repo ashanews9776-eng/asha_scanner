@@ -34,6 +34,7 @@ import kotlinx.coroutines.launch
 data class UpdateInfo(
     val version: String,
     val url: String,
+    val downloadUrl: String? = null,
     val changelog: String? = null,
 )
 
@@ -175,7 +176,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
         getPrefString("tor_exit_region", "auto")
     )
     val torChained = MutableStateFlow(
-        getPrefBool("tor_chain_armed", false)
+        getPrefBool("tor_chain_armed", com.ahoura.asha_scanner_ip.core.guard.TorManager.CHAIN_ARMED_DEFAULT)
     )
     val chainOuterMode = MutableStateFlow(
         getPrefString("chain_outer_mode", "auto")
@@ -192,17 +193,47 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
     val masqueTransport = MutableStateFlow(
         getPrefString("default_masque_transport", "h3")
     )
+    val masqueSni = MutableStateFlow(
+        CoreConfig.masqueSni(getApplication())
+    )
+    val tunEngine = MutableStateFlow(
+        com.ahoura.asha_scanner_ip.core.guard.TunEnginePref.get(getApplication())
+    )
+    val iranBypass = MutableStateFlow(
+        CoreConfig.iranBypassEnabled(getApplication())
+    )
+    val mtuAutoScan = MutableStateFlow(
+        com.ahoura.asha_scanner_ip.core.guard.MtuAutoScan.enabled(getApplication())
+    )
+    val psiphonMode = MutableStateFlow(
+        CoreConfig.psiphonConnectionMode(getApplication())
+    )
+    val psiphonCdnIps = MutableStateFlow(
+        CoreConfig.cdnEdgeIps(getApplication())
+    )
+    val psiphonCdnSni = MutableStateFlow(
+        CoreConfig.cdnSniHostnames(getApplication())
+    )
+    val lanternPool = MutableStateFlow(
+        CoreConfig.lanternPool(getApplication())
+    )
+    val lanternDnsRegion = MutableStateFlow(
+        CoreConfig.lanternDnsRegion(getApplication())
+    )
+    val shardDelayTesting = MutableStateFlow(false)
+    val shardDelayProgress = MutableStateFlow<Pair<Int, Int>?>(null)
+    val shardDelaySummary = MutableStateFlow<Triple<Int, Int, Long>?>(null) // alive, total, fastestMs
     val guardQuicBlock = MutableStateFlow(
-        getPrefBool("guard_quic_block", true)
+        getPrefBool("guard_quic_block", false)
     )
     val guardWebRtcBlock = MutableStateFlow(
-        getPrefBool("guard_webrtc_block", true)
+        getPrefBool("guard_webrtc_block", false)
     )
     val guardIpv6Block = MutableStateFlow(
-        getPrefBool("guard_ipv6_block", true)
+        getPrefBool("guard_ipv6_block", false)
     )
     val guardDnsSinkhole = MutableStateFlow(
-        getPrefBool("guard_dns_sinkhole", true)
+        getPrefBool("guard_dns_sinkhole", false)
     )
 
     fun setGuardQuicBlock(value: Boolean) {
@@ -292,6 +323,89 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
     fun setMasqueTransport(t: String) {
         masqueTransport.value = t
         guardPrefs.edit().putString("default_masque_transport", t).apply()
+    }
+
+    fun setMasqueSni(raw: String): Boolean {
+        val ok = CoreConfig.setMasqueSni(getApplication(), raw)
+        if (ok) {
+            masqueSni.value = CoreConfig.masqueSni(getApplication())
+        }
+        return ok
+    }
+
+    fun setTunEngine(engine: String) {
+        com.ahoura.asha_scanner_ip.core.guard.TunEnginePref.set(getApplication(), engine)
+        tunEngine.value = com.ahoura.asha_scanner_ip.core.guard.TunEnginePref.get(getApplication())
+    }
+
+    fun setIranBypass(enabled: Boolean) {
+        CoreConfig.setIranBypassEnabled(getApplication(), enabled)
+        iranBypass.value = enabled
+    }
+
+    fun setMtuAutoScan(enabled: Boolean) {
+        com.ahoura.asha_scanner_ip.core.guard.MtuAutoScan.setEnabled(getApplication(), enabled)
+        mtuAutoScan.value = enabled
+    }
+
+    fun setPsiphonMode(mode: String) {
+        CoreConfig.setPsiphonConnectionMode(getApplication(), mode)
+        psiphonMode.value = CoreConfig.psiphonConnectionMode(getApplication())
+    }
+
+    fun setPsiphonCdnIps(raw: String) {
+        CoreConfig.setCdnEdgeIps(getApplication(), raw)
+        psiphonCdnIps.value = CoreConfig.cdnEdgeIps(getApplication())
+    }
+
+    fun setPsiphonCdnSni(raw: String) {
+        CoreConfig.setCdnSniHostnames(getApplication(), raw)
+        psiphonCdnSni.value = CoreConfig.cdnSniHostnames(getApplication())
+    }
+
+    fun setLanternPool(pool: String) {
+        CoreConfig.setLanternPool(getApplication(), pool)
+        lanternPool.value = CoreConfig.lanternPool(getApplication())
+    }
+
+    fun setLanternDnsRegion(region: String) {
+        CoreConfig.setLanternDnsRegion(getApplication(), region)
+        lanternDnsRegion.value = CoreConfig.lanternDnsRegion(getApplication())
+    }
+
+    private var shardDelayJob: kotlinx.coroutines.Job? = null
+
+    fun testShardRealDelay() {
+        if (shardDelayTesting.value) {
+            shardDelayJob?.cancel()
+            shardDelayTesting.value = false
+            return
+        }
+        shardDelayJob = viewModelScope.launch(Dispatchers.IO) {
+            shardDelayTesting.value = true
+            shardDelaySummary.value = null
+            try {
+                val app = getApplication<Application>()
+                val pool = com.ahoura.asha_scanner_ip.core.guard.ShardSubscription.nodes(app).take(24)
+                if (pool.isEmpty()) {
+                    shardDelaySummary.value = Triple(0, 0, -1L)
+                    return@launch
+                }
+                shardDelayProgress.value = 0 to pool.size
+                val results = com.ahoura.asha_scanner_ip.core.guard.ShardRealDelayTester.measureAll(
+                    context = app,
+                    nodes = pool,
+                    cancelFlag = { !shardDelayTesting.value },
+                    onProgress = { done, total -> shardDelayProgress.value = done to total },
+                )
+                val alive = results.filter { it.delayMs > 0 }
+                val fastest = alive.minOfOrNull { it.delayMs } ?: -1L
+                shardDelaySummary.value = Triple(alive.size, pool.size, fastest)
+            } finally {
+                shardDelayTesting.value = false
+                shardDelayProgress.value = null
+            }
+        }
     }
 
     val tlsOptions = MutableStateFlow(
@@ -465,7 +579,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
         // Only WARP gateway addresses mean anything to the WARP cores; storing a
         // CDN edge as the manual endpoint was a silent no-op that also lingered
         // in settings. The UI only offers this for WARP addresses.
-        if (!com.ahoura.asha_scanner_ip.core.guard.CoreConfig.isWarpEndpoint(cleanIp)) return
+        if (!com.ahoura.asha_scanner_ip.core.guard.CoreConfig.isWarpEndpoint(cleanIp, transport)) return
         viewModelScope.launch {
             val formatted = com.ahoura.asha_scanner_ip.core.guard.CoreConfig.formatPeerForProtocol(cleanIp, transport)
                 ?: if (cleanIp.contains(":")) cleanIp else "$cleanIp:$port"
@@ -1080,7 +1194,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    // ---- Aether v2.4.0 CLI transport settings ----
+    // ---- Aether CLI transport settings (v2.5.0; "aether24" ids kept) ----
 
     val aether24Json: StateFlow<String> = settings.aether24Json
         .stateIn(viewModelScope, SharingStarted.Eagerly, "{}")
@@ -1224,8 +1338,26 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
             if (pasted.isNotBlank()) {
                 onPastedTargetsChange(pasted)
             }
-            checkUpdate()
+            viewModelScope.launch(Dispatchers.IO) { checkUpdate() }
             detectIpInfo()
+            refreshDueSubscriptionsIfNeeded()
+        }
+        // ZedSecure 94dadbd: in Iran, subscription links and GitHub releases often fail
+        // while disconnected and only become reachable right after the VPN connects.
+        // Retry due feeds and any uncompleted startup update check once VPN connects.
+        viewModelScope.launch {
+            var wasConnected = false
+            vpnStats.collect { stats ->
+                val isNowConnected = stats.status == com.ahoura.asha_scanner_ip.core.vpn.VpnStatus.CONNECTED
+                if (isNowConnected && !wasConnected) {
+                    kotlinx.coroutines.delay(2_500L)
+                    if (!updateCheckSucceeded.get()) {
+                        viewModelScope.launch(Dispatchers.IO) { checkUpdate() }
+                    }
+                    refreshDueSubscriptionsIfNeeded()
+                }
+                wasConnected = isNowConnected
+            }
         }
     }
 
@@ -1321,88 +1453,283 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
     sealed class ManualUpdateState {
         object Idle : ManualUpdateState()
         object Checking : ManualUpdateState()
-        data class Available(val version: String, val url: String, val body: String?) : ManualUpdateState()
+        data class Available(
+            val version: String,
+            val url: String,
+            val downloadUrl: String? = null,
+            val body: String? = null,
+        ) : ManualUpdateState()
         object UpToDate : ManualUpdateState()
         data class Error(val message: String) : ManualUpdateState()
     }
 
     private val _manualUpdateState = MutableStateFlow<ManualUpdateState>(ManualUpdateState.Idle)
     val manualUpdateState: StateFlow<ManualUpdateState> = _manualUpdateState.asStateFlow()
+    private val updateCheckSucceeded = java.util.concurrent.atomic.AtomicBoolean(false)
+    @Volatile
+    private var dismissedUpdateVersion: String? = null
 
-    fun checkForUpdateManual() {
-        if (_manualUpdateState.value is ManualUpdateState.Checking) return
-        _manualUpdateState.value = ManualUpdateState.Checking
-        viewModelScope.launch(Dispatchers.IO) {
-            var conn: java.net.HttpURLConnection? = null
-            try {
-                val url = java.net.URL("https://api.github.com/repos/ashkan9776/asha_scanner/releases/latest")
-                conn = url.openConnection() as java.net.HttpURLConnection
-                conn.requestMethod = "GET"
-                conn.connectTimeout = 7000
-                conn.readTimeout = 7000
-                conn.setRequestProperty("Accept", "application/vnd.github.v3+json")
+    private data class ReleaseCheckResult(
+        val tagName: String?,
+        val htmlUrl: String?,
+        val downloadUrl: String?,
+        val body: String?,
+        val httpCode: Int,
+    )
 
-                if (conn.responseCode == 200) {
-                    val response = conn.inputStream.bufferedReader().readText()
-                    val json = org.json.JSONObject(response)
-                    val tagName = json.optString("tag_name").takeIf { it.isNotBlank() }
-                    val htmlUrl = json.optString("html_url").takeIf { it.isNotBlank() }
-                    val body = json.optString("body").takeIf { it.isNotBlank() }
+    private fun fetchLatestRelease(timeoutMs: Int): ReleaseCheckResult {
+        val socksPort = com.ahoura.asha_scanner_ip.core.vpn.VpnManager.activeSocksPort(getApplication())
+        val supportedAbis = android.os.Build.SUPPORTED_ABIS?.toList().orEmpty()
+        val apiUrls = listOf(
+            "https://api.github.com/repos/$UPDATE_REPO/releases/latest",
+            "https://api.github.com/repos/$UPDATE_REPO/releases?per_page=10",
+        )
+        var lastCode = 0
 
-                    val app = getApplication<Application>()
-                    val packageInfo = app.packageManager.getPackageInfo(app.packageName, 0)
-                    val currentVersion = packageInfo.versionName ?: "0.0.0"
-
-                    if (tagName != null && htmlUrl != null && isNewerVersion(tagName, currentVersion)) {
-                        _manualUpdateState.value = ManualUpdateState.Available(tagName, htmlUrl, body)
-                        _state.update { it.copy(updateInfo = UpdateInfo(tagName, htmlUrl, body)) }
-                    } else {
-                        _manualUpdateState.value = ManualUpdateState.UpToDate
-                    }
+        // Tier 1 & 2: GitHub REST API (gives rich changelog body + exact asset list).
+        for (target in apiUrls) {
+            val res = runCatching {
+                if (socksPort != null) {
+                    runCatching { fetchReleaseApiUrl(target, timeoutMs, socksPort, supportedAbis) }.getOrNull()
+                        ?.takeIf { it.httpCode == 200 && !it.tagName.isNullOrBlank() }
+                        ?: fetchReleaseApiUrl(target, timeoutMs, null, supportedAbis)
                 } else {
-                    _manualUpdateState.value = ManualUpdateState.Error("HTTP ${conn.responseCode}")
+                    fetchReleaseApiUrl(target, timeoutMs, null, supportedAbis)
                 }
-            } catch (e: Exception) {
-                _manualUpdateState.value = ManualUpdateState.Error(e.message ?: "Network error")
-            } finally {
-                conn?.disconnect()
+            }.getOrNull() ?: continue
+            lastCode = res.httpCode
+            if (res.httpCode == 200 && !res.tagName.isNullOrBlank()) {
+                return res
             }
+            // On 403/429 (rate-limited shared VPN/carrier IP) or 404, continue to fallback tiers.
+        }
+
+        // Tier 3: Rate-limit-free HTML redirect fallback (`github.com/.../releases/latest` -> 302 Location).
+        // Crucial in Iran and behind shared WARP/Psiphon exit IPs where api.github.com returns 403.
+        val redirectRes = runCatching {
+            if (socksPort != null) {
+                runCatching { fetchReleaseRedirect(timeoutMs, socksPort, supportedAbis) }.getOrNull()
+                    ?.takeIf { !it.tagName.isNullOrBlank() }
+                    ?: fetchReleaseRedirect(timeoutMs, null, supportedAbis)
+            } else {
+                fetchReleaseRedirect(timeoutMs, null, supportedAbis)
+            }
+        }.getOrNull()
+        if (redirectRes != null && !redirectRes.tagName.isNullOrBlank()) {
+            return redirectRes
+        }
+
+        return ReleaseCheckResult(null, null, null, null, redirectRes?.httpCode?.takeIf { it > 0 } ?: lastCode)
+    }
+
+    private fun openGitHubConnection(urlStr: String, timeoutMs: Int, socksPort: Int?): java.net.HttpURLConnection {
+        val proxy = if (socksPort != null) {
+            java.net.Proxy(java.net.Proxy.Type.SOCKS, java.net.InetSocketAddress("127.0.0.1", socksPort))
+        } else {
+            java.net.Proxy.NO_PROXY
+        }
+        return (java.net.URL(urlStr).openConnection(proxy) as java.net.HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = timeoutMs
+            readTimeout = timeoutMs
+            setRequestProperty("User-Agent", "AshaScanner/${com.ahoura.asha_scanner_ip.BuildConfig.VERSION_NAME}")
         }
     }
 
-    private fun checkUpdate() {
+    private fun fetchReleaseApiUrl(
+        urlStr: String,
+        timeoutMs: Int,
+        socksPort: Int?,
+        supportedAbis: List<String>,
+    ): ReleaseCheckResult {
         var conn: java.net.HttpURLConnection? = null
         try {
-            val url = java.net.URL("https://api.github.com/repos/ashkan9776/asha_scanner/releases/latest")
-            conn = url.openConnection() as java.net.HttpURLConnection
-            conn.requestMethod = "GET"
-            conn.connectTimeout = 5000
-            conn.readTimeout = 5000
-            conn.setRequestProperty("Accept", "application/vnd.github.v3+json")
-
-            if (conn.responseCode == 200) {
-                val response = conn.inputStream.bufferedReader().readText()
-                val json = org.json.JSONObject(response)
-                val tagName = json.optString("tag_name").takeIf { it.isNotBlank() }
-                val htmlUrl = json.optString("html_url").takeIf { it.isNotBlank() }
-                val body = json.optString("body").takeIf { it.isNotBlank() }
-
-                val app = getApplication<Application>()
-                val packageInfo = app.packageManager.getPackageInfo(app.packageName, 0)
-                val currentVersion = packageInfo.versionName ?: "0.0.0"
-
-                if (tagName != null && htmlUrl != null && isNewerVersion(tagName, currentVersion)) {
-                    _state.update { it.copy(updateInfo = UpdateInfo(tagName, htmlUrl, body)) }
+            conn = openGitHubConnection(urlStr, timeoutMs, socksPort).apply {
+                setRequestProperty("Accept", "application/vnd.github+json")
+            }
+            val code = conn.responseCode
+            if (code != 200) return ReleaseCheckResult(null, null, null, null, code)
+            val response = conn.inputStream.bufferedReader().use { it.readText() }.trim()
+            val obj = if (response.startsWith("[")) {
+                val arr = org.json.JSONArray(response)
+                var chosen: org.json.JSONObject? = null
+                for (i in 0 until arr.length()) {
+                    val item = arr.optJSONObject(i) ?: continue
+                    if (item.optBoolean("draft", false)) continue
+                    if (!item.optBoolean("prerelease", false)) {
+                        chosen = item
+                        break
+                    }
+                    if (chosen == null) chosen = item
+                }
+                chosen
+            } else {
+                org.json.JSONObject(response)
+            }
+            val tagName = obj?.optString("tag_name")?.takeIf { it.isNotBlank() }
+            val htmlUrl = obj?.optString("html_url")?.takeIf { it.isNotBlank() }
+                ?: tagName?.let { "https://github.com/$UPDATE_REPO/releases/tag/$it" }
+            val assets = mutableListOf<Pair<String, String>>()
+            val assetsArr = obj?.optJSONArray("assets")
+            if (assetsArr != null) {
+                for (i in 0 until assetsArr.length()) {
+                    val asset = assetsArr.optJSONObject(i) ?: continue
+                    val name = asset.optString("name")
+                    val dl = asset.optString("browser_download_url")
+                    if (name.isNotBlank() && dl.isNotBlank()) {
+                        assets.add(name to dl)
+                    }
                 }
             }
-        } catch (e: Exception) {
-            e.printStackTrace()
+            val downloadUrl = selectBestApkAssetUrl(assets, supportedAbis)
+                ?: tagName?.let { buildDirectApkUrl(it, supportedAbis) }
+            return ReleaseCheckResult(
+                tagName = tagName,
+                htmlUrl = htmlUrl,
+                downloadUrl = downloadUrl,
+                body = obj?.optString("body")?.takeIf { it.isNotBlank() },
+                httpCode = code,
+            )
         } finally {
             conn?.disconnect()
         }
     }
 
+    private fun fetchReleaseRedirect(
+        timeoutMs: Int,
+        socksPort: Int?,
+        supportedAbis: List<String>,
+    ): ReleaseCheckResult {
+        var conn: java.net.HttpURLConnection? = null
+        try {
+            val latestWebUrl = "https://github.com/$UPDATE_REPO/releases/latest"
+            conn = openGitHubConnection(latestWebUrl, timeoutMs, socksPort).apply {
+                instanceFollowRedirects = false
+                setRequestProperty("Accept", "text/html")
+            }
+            val code = conn.responseCode
+            val location = conn.getHeaderField("Location").orEmpty()
+            val tag = extractTagFromRedirectLocation(location)
+            if (tag != null) {
+                val htmlUrl = if (location.startsWith("http")) {
+                    location
+                } else {
+                    "https://github.com/$UPDATE_REPO/releases/tag/$tag"
+                }
+                return ReleaseCheckResult(
+                    tagName = tag,
+                    htmlUrl = htmlUrl,
+                    downloadUrl = buildDirectApkUrl(tag, supportedAbis),
+                    body = null,
+                    httpCode = 200,
+                )
+            }
+            return ReleaseCheckResult(null, null, null, null, code)
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    private fun currentAppVersion(): String = runCatching {
+        val app = getApplication<Application>()
+        app.packageManager.getPackageInfo(app.packageName, 0).versionName
+    }.getOrNull()?.takeIf { it.isNotBlank() } ?: com.ahoura.asha_scanner_ip.BuildConfig.VERSION_NAME
+
+    fun checkForUpdateManual() {
+        if (_manualUpdateState.value is ManualUpdateState.Checking) return
+        _manualUpdateState.value = ManualUpdateState.Checking
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val res = fetchLatestRelease(timeoutMs = 10_000)
+                if (res.httpCode == 200 && res.tagName != null && res.htmlUrl != null) {
+                    updateCheckSucceeded.set(true)
+                    val currentVersion = currentAppVersion()
+
+                    if (isNewerVersion(res.tagName, currentVersion)) {
+                        dismissedUpdateVersion = null
+                        _manualUpdateState.value = ManualUpdateState.Available(
+                            version = res.tagName,
+                            url = res.htmlUrl,
+                            downloadUrl = res.downloadUrl,
+                            body = res.body,
+                        )
+                        _state.update {
+                            it.copy(
+                                updateInfo = UpdateInfo(
+                                    version = res.tagName,
+                                    url = res.htmlUrl,
+                                    downloadUrl = res.downloadUrl,
+                                    changelog = res.body,
+                                )
+                            )
+                        }
+                    } else {
+                        _manualUpdateState.value = ManualUpdateState.UpToDate
+                    }
+                } else {
+                    val err = if (res.httpCode > 0) "HTTP ${res.httpCode}" else "Network error"
+                    _manualUpdateState.value = ManualUpdateState.Error(err)
+                }
+            } catch (e: Exception) {
+                _manualUpdateState.value = ManualUpdateState.Error(e.message ?: "Network error")
+            }
+        }
+    }
+
+    fun showPendingUpdateDialog() {
+        val avail = _manualUpdateState.value as? ManualUpdateState.Available ?: return
+        _state.update {
+            it.copy(
+                updateInfo = UpdateInfo(
+                    version = avail.version,
+                    url = avail.url,
+                    downloadUrl = avail.downloadUrl,
+                    changelog = avail.body,
+                )
+            )
+        }
+    }
+
+    private fun checkUpdate() {
+        try {
+            val res = fetchLatestRelease(timeoutMs = 8_000)
+            if (res.httpCode == 200 && res.tagName != null && res.htmlUrl != null) {
+                updateCheckSucceeded.set(true)
+                val currentVersion = currentAppVersion()
+
+                if (isNewerVersion(res.tagName, currentVersion)) {
+                    _manualUpdateState.value = ManualUpdateState.Available(
+                        version = res.tagName,
+                        url = res.htmlUrl,
+                        downloadUrl = res.downloadUrl,
+                        body = res.body,
+                    )
+                    if (dismissedUpdateVersion != res.tagName) {
+                        _state.update {
+                            it.copy(
+                                updateInfo = UpdateInfo(
+                                    version = res.tagName,
+                                    url = res.htmlUrl,
+                                    downloadUrl = res.downloadUrl,
+                                    changelog = res.body,
+                                )
+                            )
+                        }
+                    }
+                } else {
+                    if (_manualUpdateState.value is ManualUpdateState.Idle) {
+                        _manualUpdateState.value = ManualUpdateState.UpToDate
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            // Silent on background check; will automatically retry when VPN connects.
+        }
+    }
+
     internal companion object {
+        const val UPDATE_REPO = "ashanews9776-eng/asha_scanner"
+
         fun isNewerVersion(remoteTag: String, currentVersionName: String): Boolean {
             fun parseParts(raw: String): Pair<List<Int>, Boolean> {
                 val cleaned = raw.trim().removePrefix("v").removePrefix("V")
@@ -1424,9 +1751,49 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
             // If numeric versions match (e.g. 1.0.0 vs 1.0.0-rc1), stable release > pre-release
             return !remotePre && currentPre
         }
+
+        fun extractTagFromRedirectLocation(location: String): String? {
+            if (location.isBlank()) return null
+            val marker = "/releases/tag/"
+            val idx = location.indexOf(marker)
+            if (idx < 0) return null
+            val raw = location.substring(idx + marker.length)
+                .substringBefore('?')
+                .substringBefore('#')
+                .trimEnd('/')
+                .trim()
+            return raw.takeIf { it.isNotBlank() && !it.contains('/') }
+        }
+
+        fun selectBestApkAssetUrl(
+            assets: List<Pair<String, String>>,
+            supportedAbis: List<String>,
+        ): String? {
+            val apks = assets.filter { it.first.endsWith(".apk", ignoreCase = true) }
+            if (apks.isEmpty()) return null
+            for (abi in supportedAbis) {
+                val matched = apks.firstOrNull { (name, _) ->
+                    name.contains(abi, ignoreCase = true)
+                }
+                if (matched != null) return matched.second
+            }
+            return apks.firstOrNull { it.first.equals("asha_scanner.apk", ignoreCase = true) }?.second
+                ?: apks.firstOrNull { it.first.contains("universal", ignoreCase = true) }?.second
+                ?: apks.first().second
+        }
+
+        fun buildDirectApkUrl(tagName: String, supportedAbis: List<String>): String {
+            val apkName = when {
+                supportedAbis.any { it.equals("arm64-v8a", ignoreCase = true) } -> "asha_scanner_arm64-v8a.apk"
+                supportedAbis.any { it.equals("armeabi-v7a", ignoreCase = true) } -> "asha_scanner_armeabi-v7a.apk"
+                else -> "asha_scanner_universal.apk"
+            }
+            return "https://github.com/$UPDATE_REPO/releases/download/$tagName/$apkName"
+        }
     }
 
     fun dismissUpdate() {
+        dismissedUpdateVersion = _state.value.updateInfo?.version
         _state.update { it.copy(updateInfo = null) }
     }
 
@@ -1867,11 +2234,12 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    // ── Subscriptions (ZedSecure-grade header & quota support) ───────────────
+    // ── Subscriptions (ZedSecure-grade header, multi-UA & auto-sync support) ─
 
     fun addAndFetchSubscription(
         url: String,
         customName: String? = null,
+        customUserAgent: String? = null,
         onDone: (Int) -> Unit = {},
     ) {
         val cleanUrl = url.trim()
@@ -1880,14 +2248,58 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
             onDone(0)
             return
         }
+        val cleanUa = customUserAgent?.trim().orEmpty()
         val existing = subscriptions.value.firstOrNull { it.url.equals(cleanUrl, ignoreCase = true) }
-        val sub = existing?.copy(name = customName?.ifBlank { null } ?: existing.name)
-            ?: com.ahoura.asha_scanner_ip.core.vpn.Subscription(
-                id = java.util.UUID.randomUUID().toString(),
-                name = customName?.trim().orEmpty(),
-                url = cleanUrl,
-            )
+        val sub = existing?.copy(
+            name = customName?.ifBlank { null } ?: existing.name,
+            userAgent = cleanUa.ifBlank { existing.userAgent },
+        ) ?: com.ahoura.asha_scanner_ip.core.vpn.Subscription(
+            id = java.util.UUID.randomUUID().toString(),
+            name = customName?.trim().orEmpty(),
+            url = cleanUrl,
+            userAgent = cleanUa,
+        )
         refreshSubscription(sub, onDone)
+    }
+
+    fun refreshDueSubscriptionsIfNeeded() {
+        val due = subscriptions.value.filter { it.isDueForRefresh() }
+        if (due.isEmpty() || _isRefreshingSubs.value) return
+        viewModelScope.launch {
+            _isRefreshingSubs.value = true
+            val activeSocks = com.ahoura.asha_scanner_ip.core.vpn.VpnManager.activeSocksPort(getApplication())
+            val newlyImported = mutableListOf<com.ahoura.asha_scanner_ip.core.vpn.VpnProfile>()
+            for (sub in due) {
+                runCatching {
+                    val fetched = com.ahoura.asha_scanner_ip.core.vpn.SubscriptionFetcher.fetch(
+                        url = sub.url,
+                        socksProxyPort = activeSocks,
+                        userAgent = sub.userAgent.ifBlank { null },
+                    )
+                    if (fetched.links.isNotEmpty()) {
+                        val imported = configStore.replaceSubscriptionProfiles(sub.id, fetched.links)
+                        newlyImported += imported
+                        configStore.upsertSubscription(
+                            sub.copy(
+                                name = sub.name.ifBlank { fetched.headers.title.orEmpty() },
+                                title = fetched.headers.title ?: sub.title,
+                                lastUpdated = System.currentTimeMillis(),
+                                serverCount = imported.size,
+                                upload = fetched.headers.upload ?: sub.upload,
+                                download = fetched.headers.download ?: sub.download,
+                                total = fetched.headers.total ?: sub.total,
+                                expireAt = fetched.headers.expireAt ?: sub.expireAt,
+                                updateIntervalHours = fetched.headers.updateIntervalHours ?: sub.updateIntervalHours,
+                            )
+                        )
+                    }
+                }
+            }
+            _isRefreshingSubs.value = false
+            if (newlyImported.isNotEmpty()) {
+                pingProfilesQuietly(newlyImported)
+            }
+        }
     }
 
     fun refreshSubscription(
@@ -1902,6 +2314,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
                 val fetched = com.ahoura.asha_scanner_ip.core.vpn.SubscriptionFetcher.fetch(
                     url = sub.url,
                     socksProxyPort = activeSocks,
+                    userAgent = sub.userAgent.ifBlank { null },
                 )
                 val imported = configStore.replaceSubscriptionProfiles(sub.id, fetched.links)
                 val updated = sub.copy(
@@ -1922,6 +2335,10 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
                     "✓ ${imported.size} servers synced"
                 }
                 onDone(imported.size)
+                // ZedSecure f642bd2: probe synced subscription servers in background
+                if (imported.isNotEmpty()) {
+                    viewModelScope.launch { pingProfilesQuietly(imported) }
+                }
             } catch (e: Exception) {
                 _subStatusMessage.value = "Fetch failed: ${e.message ?: "Network error"}"
                 onDone(0)
@@ -1938,6 +2355,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
             _isRefreshingSubs.value = true
             var totalImported = 0
             var failures = 0
+            val allImported = mutableListOf<com.ahoura.asha_scanner_ip.core.vpn.VpnProfile>()
             val activeSocks = com.ahoura.asha_scanner_ip.core.vpn.VpnManager.activeSocksPort(getApplication())
             for (sub in list) {
                 if (!sub.enabled) continue
@@ -1945,9 +2363,11 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
                     val fetched = com.ahoura.asha_scanner_ip.core.vpn.SubscriptionFetcher.fetch(
                         url = sub.url,
                         socksProxyPort = activeSocks,
+                        userAgent = sub.userAgent.ifBlank { null },
                     )
                     val imported = configStore.replaceSubscriptionProfiles(sub.id, fetched.links)
                     totalImported += imported.size
+                    allImported += imported
                     configStore.upsertSubscription(
                         sub.copy(
                             name = sub.name.ifBlank { fetched.headers.title.orEmpty() },
@@ -1969,7 +2389,30 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
                 "✓ $totalImported servers synced"
             }
             _isRefreshingSubs.value = false
+            if (allImported.isNotEmpty()) {
+                viewModelScope.launch { pingProfilesQuietly(allImported) }
+            }
         }
+    }
+
+    private suspend fun pingProfilesQuietly(profiles: List<com.ahoura.asha_scanner_ip.core.vpn.VpnProfile>) {
+        val candidates = profiles.filter(::isProfileBuildable).take(40)
+        if (candidates.isEmpty()) return
+        runCatching {
+            val results = com.ahoura.asha_scanner_ip.core.vpn.VpnManager.measurePingsParallel(candidates)
+            configStore.updatePingsBatch(results, sortByFastest = false)
+        }
+    }
+
+    /** ZedSecure 90c5bc3: verify an Xray profile builds cleanly before Auto-Select picks it. */
+    private fun isProfileBuildable(profile: com.ahoura.asha_scanner_ip.core.vpn.VpnProfile): Boolean {
+        if (!profile.proxy.protocol.runsOnXray) return true
+        return runCatching {
+            com.ahoura.asha_scanner_ip.core.validator.XrayConfigBuilder.buildClientVpnConfig(
+                proxy = profile.proxy,
+                candidateIp = profile.cleanIp,
+            )
+        }.isSuccess
     }
 
     fun deleteSubscription(id: String) {
@@ -1987,8 +2430,11 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
         context: android.content.Context? = null,
     ) {
         if (_isTestingAllProfiles.value) return
-        val current = savedProfiles.value
-        if (current.isEmpty()) return
+        val current = savedProfiles.value.filter(::isProfileBuildable)
+        if (current.isEmpty()) {
+            _autoSelectMessage.value = "No valid buildable servers found"
+            return
+        }
         viewModelScope.launch {
             _isTestingAllProfiles.value = true
             _autoSelectMessage.value = null

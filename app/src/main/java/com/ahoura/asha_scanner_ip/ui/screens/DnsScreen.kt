@@ -1,6 +1,8 @@
 package com.ahoura.asha_scanner_ip.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -8,6 +10,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -22,6 +25,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -31,14 +35,20 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Sort
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -56,10 +66,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ahoura.asha_scanner_ip.core.dns.DnsHunter
@@ -81,15 +94,19 @@ import com.ahoura.asha_scanner_ip.ui.theme.AccentMuted
 import com.ahoura.asha_scanner_ip.ui.theme.BlueC
 import com.ahoura.asha_scanner_ip.ui.theme.BorderC
 import com.ahoura.asha_scanner_ip.ui.theme.GoldC
+import com.ahoura.asha_scanner_ip.ui.theme.OnAccent
 import com.ahoura.asha_scanner_ip.ui.theme.OrangeC
 import com.ahoura.asha_scanner_ip.ui.theme.RedC
 import com.ahoura.asha_scanner_ip.ui.theme.ShareTechMono
+import com.ahoura.asha_scanner_ip.ui.theme.SurfaceAltC
 import com.ahoura.asha_scanner_ip.ui.theme.SurfaceC
 import com.ahoura.asha_scanner_ip.ui.theme.TextFadedC
 import com.ahoura.asha_scanner_ip.ui.theme.TextMutedC
 import com.ahoura.asha_scanner_ip.ui.theme.TextPrimaryC
 import com.ahoura.asha_scanner_ip.ui.theme.TextSecondaryC
 import com.ahoura.asha_scanner_ip.ui.theme.Vazirmatn
+import com.ahoura.asha_scanner_ip.ui.theme.bodyFamily
+import com.ahoura.asha_scanner_ip.ui.theme.displayFamily
 
 @Composable
 fun DnsScreen(
@@ -208,19 +225,28 @@ fun DnsScreen(
             }
         }
 
-        // Bottom Notification Snackbar
+        // Bottom Notification Toast
         if (snack != null) {
             Box(
                 Modifier
                     .align(Alignment.BottomCenter)
                     .padding(bottom = 24.dp, start = 16.dp, end = 16.dp)
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(6.dp))
+                    .clip(RoundedCornerShape(14.dp))
                     .background(SurfaceC)
-                    .border(0.5.dp, AccentBorder, RoundedCornerShape(6.dp))
-                    .padding(12.dp),
+                    .border(1.dp, AccentBorder, RoundedCornerShape(14.dp))
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
             ) {
-                Text(snack!!, color = Accent, fontFamily = ShareTechMono, fontSize = 12.sp)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Filled.Check, null, tint = Accent, modifier = Modifier.size(16.dp))
+                    Text(
+                        snack!!,
+                        color = Accent,
+                        fontFamily = bodyFamily(lang),
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp,
+                    )
+                }
             }
         }
     }
@@ -234,31 +260,49 @@ fun DnsScreen(
         AlertDialog(
             onDismissRequest = { showAddDialog = false },
             containerColor = SurfaceC,
-            title = { Text(s.dnsAddCustom, color = Accent, fontFamily = if (fa) Vazirmatn else ShareTechMono, fontSize = 14.sp) },
+            shape = RoundedCornerShape(20.dp),
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Filled.Add, null, tint = Accent, modifier = Modifier.size(20.dp))
+                    Text(
+                        s.dnsAddCustom,
+                        color = TextPrimaryC,
+                        fontFamily = displayFamily(lang),
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 16.sp,
+                    )
+                }
+            },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
                         value = nameInput,
                         onValueChange = { nameInput = it },
-                        label = { Text(s.dnsCustomName, color = TextSecondaryC) },
+                        label = { Text(s.dnsCustomName, color = TextSecondaryC, fontFamily = bodyFamily(lang), fontSize = 12.sp) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = Accent,
                             unfocusedBorderColor = BorderC,
                             focusedTextColor = TextPrimaryC,
                             unfocusedTextColor = TextPrimaryC,
                         ),
+                        modifier = Modifier.fillMaxWidth(),
                     )
                     OutlinedTextField(
                         value = ipInput,
                         onValueChange = { ipInput = it; errorMsg = false },
-                        label = { Text(s.dnsCustomIp, color = TextSecondaryC) },
+                        label = { Text(s.dnsCustomIp, color = TextSecondaryC, fontFamily = bodyFamily(lang), fontSize = 12.sp) },
+                        singleLine = true,
                         isError = errorMsg,
+                        shape = RoundedCornerShape(12.dp),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = Accent,
                             unfocusedBorderColor = BorderC,
                             focusedTextColor = TextPrimaryC,
                             unfocusedTextColor = TextPrimaryC,
                         ),
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
             },
@@ -267,16 +311,17 @@ fun DnsScreen(
                     if (DnsProbe.isValidIp(ipInput)) {
                         vm.addCustomResolver(nameInput, ipInput)
                         showAddDialog = false
+                        snack = "+1 DNS"
                     } else {
                         errorMsg = true
                     }
                 }) {
-                    Text(s.dnsSave, color = Accent)
+                    Text(s.dnsSave, color = Accent, fontFamily = bodyFamily(lang), fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showAddDialog = false }) {
-                    Text(s.scanAgain, color = TextMutedC)
+                    Text(s.dnsCancel, color = TextMutedC, fontFamily = bodyFamily(lang))
                 }
             },
         )
@@ -289,22 +334,35 @@ fun DnsScreen(
         AlertDialog(
             onDismissRequest = { showImportDialog = false },
             containerColor = SurfaceC,
-            title = { Text(s.dnsImport, color = BlueC, fontFamily = if (fa) Vazirmatn else ShareTechMono, fontSize = 14.sp) },
+            shape = RoundedCornerShape(20.dp),
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Filled.FileUpload, null, tint = BlueC, modifier = Modifier.size(20.dp))
+                    Text(
+                        s.dnsImport,
+                        color = TextPrimaryC,
+                        fontFamily = displayFamily(lang),
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 16.sp,
+                    )
+                }
+            },
             text = {
-                Column {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
                         s.dnsImportPrompt,
-                        color = TextMutedC,
-                        fontSize = 11.sp,
-                        fontFamily = if (fa) Vazirmatn else ShareTechMono,
+                        color = TextSecondaryC,
+                        fontSize = 12.sp,
+                        lineHeight = 18.sp,
+                        fontFamily = bodyFamily(lang),
                     )
-                    Spacer(Modifier.size(8.dp))
                     OutlinedTextField(
                         value = textInput,
                         onValueChange = { textInput = it },
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(140.dp),
+                            .height(150.dp),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = BlueC,
                             unfocusedBorderColor = BorderC,
@@ -318,14 +376,14 @@ fun DnsScreen(
                 TextButton(onClick = {
                     val count = vm.importResolvers(textInput)
                     showImportDialog = false
-                    if (count > 0) snack = "+$count resolvers"
+                    if (count > 0) snack = "+$count DNS"
                 }) {
-                    Text(s.dnsImport, color = BlueC)
+                    Text(s.dnsImport, color = BlueC, fontFamily = bodyFamily(lang), fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showImportDialog = false }) {
-                    Text(s.scanAgain, color = TextMutedC)
+                    Text(s.dnsCancel, color = TextMutedC, fontFamily = bodyFamily(lang))
                 }
             },
         )
@@ -345,315 +403,548 @@ private fun DnsTunerContent(
     onCopyValid: () -> Unit,
     onSnack: (String) -> Unit,
 ) {
+    val lang = LocalLang.current
     val fastest = vm.fastestDns()
+    val fastestLatency = fastest?.let { dns.results[it.ip]?.latencyMs }
     val isRunning = dns.isRunning
     var showSearch by remember { mutableStateOf(false) }
+    val animatedProgress by animateFloatAsState(
+        targetValue = dns.fraction.coerceIn(0f, 1f),
+        animationSpec = tween(250),
+        label = "dnsProgress",
+    )
+    val itemsList = dns.filteredResolvers
 
-    Column(Modifier.fillMaxSize()) {
-        // ---- Live Metrics Card ----
-        CyberCard(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(4.dp)) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    MetricItem(label = s.dnsTotal, value = "${dns.total}", color = TextPrimaryC)
-                    MetricItem(label = s.dnsValid, value = "${dns.valid}", color = Accent)
-                    MetricItem(label = s.dnsRejected, value = "${dns.rejected}", color = RedC)
-                }
+    // Single full-screen fluid LazyColumn: zero pinned vertical clutter,
+    // full-screen breathing room for browsing & applying resolvers.
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        contentPadding = PaddingValues(bottom = 24.dp),
+    ) {
+        // ── 1. HERO COMMAND CARD ──
+        item(key = "hero") {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                SurfaceC,
+                                SurfaceAltC.copy(alpha = 0.85f),
+                            )
+                        )
+                    )
+                    .border(
+                        width = 1.dp,
+                        color = if (isRunning) AccentBorder else BorderC,
+                        shape = RoundedCornerShape(18.dp),
+                    )
+                    .padding(16.dp),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    // Top Status Bar: Active VPN DNS + One-Tap Apply Fastest
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(AccentMuted)
+                                    .border(1.dp, AccentBorder, RoundedCornerShape(12.dp)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Filled.Dns, null, tint = Accent, modifier = Modifier.size(20.dp))
+                            }
+                            Column {
+                                Text(
+                                    text = s.dnsActiveVpnDns,
+                                    color = TextMutedC,
+                                    fontFamily = bodyFamily(lang),
+                                    fontSize = 11.sp,
+                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(Accent),
+                                    )
+                                    Text(
+                                        text = appliedIp.ifBlank { "1.1.1.1" },
+                                        color = TextPrimaryC,
+                                        fontFamily = ShareTechMono,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 15.sp,
+                                    )
+                                }
+                            }
+                        }
 
-                Spacer(Modifier.size(8.dp))
-                LinearProgressIndicator(
-                    progress = { dns.fraction },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(4.dp)
-                        .clip(RoundedCornerShape(2.dp)),
-                    color = Accent,
-                    trackColor = BorderC,
-                )
-
-                Spacer(Modifier.size(6.dp))
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    val statusLabel = when (dns.status) {
-                        ScanViewModel.DnsScanStatus.RUNNING -> "${s.dnsTesting} ${dns.done}/${dns.total}"
-                        ScanViewModel.DnsScanStatus.PAUSED -> s.dnsStop
-                        ScanViewModel.DnsScanStatus.COMPLETED -> "✓"
-                        ScanViewModel.DnsScanStatus.IDLE -> ""
+                        if (fastest != null && fastest.ip != appliedIp) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(AccentMuted)
+                                    .border(1.dp, Accent, RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        vm.applyDns(fastest.ip)
+                                        onSnack("${s.dnsApplied} (${fastest.ip})")
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(Icons.Filled.Bolt, null, tint = Accent, modifier = Modifier.size(14.dp))
+                                    Text(
+                                        text = if (fastestLatency != null) "${fastestLatency}ms · ${s.dnsUseBtn}" else s.dnsUseFastest,
+                                        color = Accent,
+                                        fontFamily = bodyFamily(lang),
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 11.sp,
+                                    )
+                                }
+                            }
+                        }
                     }
-                    Text(statusLabel, color = BlueC, fontFamily = ShareTechMono, fontSize = 10.sp)
-                    Text("${(dns.fraction * 100).toInt()}%", color = TextSecondaryC, fontFamily = ShareTechMono, fontSize = 10.sp)
+
+                    // 3 Clean Metric Tiles
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        TunerStatTile(
+                            label = s.dnsTotal,
+                            value = "${dns.total}",
+                            accentColor = TextPrimaryC,
+                            lang = lang,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TunerStatTile(
+                            label = s.dnsValid,
+                            value = "${dns.valid}",
+                            accentColor = Accent,
+                            lang = lang,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TunerStatTile(
+                            label = s.dnsRejected,
+                            value = "${dns.rejected}",
+                            accentColor = RedC,
+                            lang = lang,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+
+                    // Progress bar + crisp status line
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            val statusText = when (dns.status) {
+                                ScanViewModel.DnsScanStatus.RUNNING -> "${s.dnsTesting} ${dns.done}/${dns.total}"
+                                ScanViewModel.DnsScanStatus.PAUSED -> "${s.dnsStop} · ${dns.done}/${dns.total}"
+                                ScanViewModel.DnsScanStatus.COMPLETED -> "✓ ${s.dnsDoneState}"
+                                ScanViewModel.DnsScanStatus.IDLE -> s.dnsReadyState
+                            }
+                            Text(
+                                text = statusText,
+                                color = when (dns.status) {
+                                    ScanViewModel.DnsScanStatus.RUNNING -> BlueC
+                                    ScanViewModel.DnsScanStatus.COMPLETED -> Accent
+                                    ScanViewModel.DnsScanStatus.PAUSED -> GoldC
+                                    ScanViewModel.DnsScanStatus.IDLE -> TextSecondaryC
+                                },
+                                fontFamily = bodyFamily(lang),
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 12.sp,
+                            )
+                            Text(
+                                text = "${(animatedProgress * 100).toInt()}%",
+                                color = TextSecondaryC,
+                                fontFamily = ShareTechMono,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp,
+                            )
+                        }
+                        LinearProgressIndicator(
+                            progress = { animatedProgress },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(999.dp)),
+                            color = if (dns.status == ScanViewModel.DnsScanStatus.PAUSED) GoldC else Accent,
+                            trackColor = BorderC,
+                        )
+                    }
+
+                    // Primary Action CTA (Start / Stop / Resume + Restart)
+                    when {
+                        isRunning -> {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(RedC.copy(alpha = 0.16f))
+                                    .border(1.dp, RedC, RoundedCornerShape(14.dp))
+                                    .clickable { vm.stopDnsScan() },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    CircularProgressIndicator(
+                                        color = RedC,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Text(
+                                        text = s.dnsStop,
+                                        color = RedC,
+                                        fontFamily = displayFamily(lang),
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 14.sp,
+                                    )
+                                }
+                            }
+                        }
+                        dns.canResume -> {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(GoldC.copy(alpha = 0.18f))
+                                        .border(1.dp, GoldC, RoundedCornerShape(14.dp))
+                                        .clickable { vm.startDnsScan(resume = true) },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Icon(Icons.Filled.PlayArrow, null, tint = GoldC, modifier = Modifier.size(18.dp))
+                                        Text(
+                                            text = s.dnsResume,
+                                            color = GoldC,
+                                            fontFamily = displayFamily(lang),
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 13.sp,
+                                        )
+                                    }
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(Accent)
+                                        .clickable { vm.startDnsScan(resume = false) },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Icon(Icons.Filled.Refresh, null, tint = OnAccent, modifier = Modifier.size(18.dp))
+                                        Text(
+                                            text = s.dnsStart,
+                                            color = OnAccent,
+                                            fontFamily = displayFamily(lang),
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 13.sp,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        else -> {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(50.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(if (dns.resolvers.isNotEmpty()) Accent else BorderC)
+                                    .clickable(enabled = dns.resolvers.isNotEmpty()) {
+                                        vm.startDnsScan(resume = false)
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(Icons.Filled.Speed, null, tint = OnAccent, modifier = Modifier.size(20.dp))
+                                    Text(
+                                        text = s.dnsTestAll,
+                                        color = OnAccent,
+                                        fontFamily = displayFamily(lang),
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 14.sp,
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
 
-        Spacer(Modifier.size(8.dp))
-
-        // ---- Scan Controls (Start / Stop / Resume) ----
-        when {
-            isRunning -> {
-                Box(
-                    Modifier
+        // ── 2. QUICK ACTION PILL BAR (Search / Add / Import / Copy / Concurrency) ──
+        item(key = "toolbar") {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier
                         .fillMaxWidth()
-                        .height(46.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(RedC.copy(alpha = 0.2f))
-                        .border(1.dp, RedC, RoundedCornerShape(6.dp))
-                        .clickable { vm.stopDnsScan() },
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val nextWorkers = when (dns.workerCount) {
+                        4 -> 8
+                        8 -> 16
+                        16 -> 32
+                        else -> 4
+                    }
+                    TunerActionPill(
+                        icon = Icons.Filled.Search,
+                        label = if (fa) "جستجو" else "Search",
+                        tint = if (showSearch || dns.searchQuery.isNotBlank()) Accent else TextSecondaryC,
+                        active = showSearch || dns.searchQuery.isNotBlank(),
+                        lang = lang,
+                        onClick = { showSearch = !showSearch },
+                    )
+                    TunerActionPill(
+                        icon = Icons.Filled.Add,
+                        label = if (fa) "افزودن" else "Add",
+                        tint = Accent,
+                        lang = lang,
+                        onClick = onShowAdd,
+                    )
+                    TunerActionPill(
+                        icon = Icons.Filled.FileUpload,
+                        label = s.dnsImport,
+                        tint = BlueC,
+                        lang = lang,
+                        onClick = onShowImport,
+                    )
+                    TunerActionPill(
+                        icon = Icons.Filled.ContentCopy,
+                        label = if (fa) "کپی سالم‌ها" else "Copy Valid",
+                        tint = if (dns.valid > 0) GoldC else TextMutedC,
+                        active = dns.valid > 0,
+                        lang = lang,
+                        onClick = onCopyValid,
+                    )
+                    TunerActionPill(
+                        icon = Icons.Filled.Tune,
+                        label = "${s.dnsWorkers}: ${dns.workerCount}",
+                        tint = TextSecondaryC,
+                        lang = lang,
+                        enabled = !isRunning,
+                        onClick = { vm.setDnsWorkerCount(nextWorkers) },
+                    )
+                }
+
+                AnimatedVisibility(visible = showSearch || dns.searchQuery.isNotBlank()) {
+                    OutlinedTextField(
+                        value = dns.searchQuery,
+                        onValueChange = { vm.setDnsSearchQuery(it) },
+                        placeholder = {
+                            Text(
+                                s.dnsSearchHint,
+                                color = TextMutedC,
+                                fontFamily = bodyFamily(lang),
+                                fontSize = 13.sp,
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(Icons.Filled.Search, null, tint = Accent, modifier = Modifier.size(18.dp))
+                        },
+                        trailingIcon = if (dns.searchQuery.isNotBlank()) {
+                            {
+                                IconButton(onClick = { vm.setDnsSearchQuery("") }) {
+                                    Icon(Icons.Filled.Close, null, tint = TextMutedC, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        } else null,
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = Accent,
+                            unfocusedBorderColor = BorderC,
+                            focusedContainerColor = SurfaceC,
+                            unfocusedContainerColor = SurfaceC,
+                            focusedTextColor = TextPrimaryC,
+                            unfocusedTextColor = TextPrimaryC,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+        }
+
+        // ── 3. COLLAPSIBLE STORMDNS TUNNEL & AUTO-TUNE LAB ──
+        item(key = "storm_lab") {
+            StormAutoTuneCard(vm = vm, fa = fa, onOpenVpn = onOpenVpn)
+        }
+
+        // ── 4. CATEGORY FILTER CHIPS & LOCALIZED SORT PILL ──
+        item(key = "filters") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    CategoryFilterChip(
+                        label = "${s.dnsCatAll} (${dns.resolvers.size})",
+                        selected = dns.selectedCategory == null,
+                        fa = fa,
+                        onClick = { vm.setDnsCategoryFilter(null) },
+                    )
+                    CategoryFilterChip(
+                        label = s.dnsCatAntiSanction,
+                        selected = dns.selectedCategory == DnsProbe.ResolverCategory.ANTI_SANCTION,
+                        fa = fa,
+                        color = GoldC,
+                        onClick = { vm.setDnsCategoryFilter(DnsProbe.ResolverCategory.ANTI_SANCTION) },
+                    )
+                    CategoryFilterChip(
+                        label = s.dnsCatGlobal,
+                        selected = dns.selectedCategory == DnsProbe.ResolverCategory.GLOBAL,
+                        fa = fa,
+                        color = BlueC,
+                        onClick = { vm.setDnsCategoryFilter(DnsProbe.ResolverCategory.GLOBAL) },
+                    )
+                    CategoryFilterChip(
+                        label = s.dnsCatSecure,
+                        selected = dns.selectedCategory == DnsProbe.ResolverCategory.SECURE_DOH,
+                        fa = fa,
+                        color = Accent,
+                        onClick = { vm.setDnsCategoryFilter(DnsProbe.ResolverCategory.SECURE_DOH) },
+                    )
+                    CategoryFilterChip(
+                        label = s.dnsCatCustom,
+                        selected = dns.selectedCategory == DnsProbe.ResolverCategory.CUSTOM,
+                        fa = fa,
+                        color = OrangeC,
+                        onClick = { vm.setDnsCategoryFilter(DnsProbe.ResolverCategory.CUSTOM) },
+                    )
+                }
+
+                val nextSort = when (dns.sortMode) {
+                    ScanViewModel.DnsSortMode.LATENCY -> ScanViewModel.DnsSortMode.NAME
+                    ScanViewModel.DnsSortMode.NAME -> ScanViewModel.DnsSortMode.STATUS
+                    ScanViewModel.DnsSortMode.STATUS -> ScanViewModel.DnsSortMode.LATENCY
+                }
+                val sortLabel = when (dns.sortMode) {
+                    ScanViewModel.DnsSortMode.LATENCY -> s.dnsSortLatency
+                    ScanViewModel.DnsSortMode.NAME -> s.dnsSortName
+                    ScanViewModel.DnsSortMode.STATUS -> s.dnsSortStatus
+                }
+                Box(
+                    modifier = Modifier
+                        .height(36.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(SurfaceAltC)
+                        .border(1.dp, BorderC, RoundedCornerShape(10.dp))
+                        .clickable { vm.setDnsSortMode(nextSort) }
+                        .padding(horizontal = 10.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Filled.Stop, null, tint = RedC, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.size(6.dp))
-                        Text(s.dnsStop, color = RedC, fontFamily = ShareTechMono, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                    }
-                }
-            }
-            dns.canResume -> {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Box(
-                        Modifier
-                            .weight(1f)
-                            .height(46.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(GoldC.copy(alpha = 0.15f))
-                            .border(1.dp, GoldC, RoundedCornerShape(6.dp))
-                            .clickable { vm.startDnsScan(resume = true) },
-                        contentAlignment = Alignment.Center,
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Filled.PlayArrow, null, tint = GoldC, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.size(4.dp))
-                            Text(s.dnsResume, color = GoldC, fontFamily = ShareTechMono, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                        }
-                    }
-                    Box(
-                        Modifier
-                            .weight(1f)
-                            .height(46.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(Accent.copy(alpha = 0.15f))
-                            .border(1.dp, AccentBorder, RoundedCornerShape(6.dp))
-                            .clickable { vm.startDnsScan(resume = false) },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Filled.Refresh, null, tint = Accent, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.size(4.dp))
-                            Text(s.dnsStart, color = Accent, fontFamily = ShareTechMono, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                        }
-                    }
-                }
-            }
-            else -> {
-                ScanButton(
-                    text = s.dnsTestAll,
-                    icon = Icons.Filled.Bolt,
-                    active = dns.resolvers.isNotEmpty(),
-                ) {
-                    vm.startDnsScan(resume = false)
-                }
-            }
-        }
-
-        Spacer(Modifier.size(8.dp))
-
-        // ---- DNS Tunnel (StormDNS) Quick Launch Card ----
-        CyberCard(
-            Modifier
-                .fillMaxWidth()
-                .clickable(onClick = onOpenVpn),
-        ) {
-            Row(
-                Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                    Text("⚡", fontSize = 16.sp)
-                    Spacer(Modifier.size(8.dp))
-                    Column {
+                        Icon(Icons.Filled.Sort, null, tint = Accent, modifier = Modifier.size(14.dp))
                         Text(
-                            if (fa) "اتصال از طریق DNS Tunnel (StormDNS)" else "Connect via DNS Tunnel (StormDNS)",
-                            color = Accent,
-                            fontFamily = if (fa) Vazirmatn else ShareTechMono,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 12.sp,
-                        )
-                        Text(
-                            if (fa) "تونل کردن ترافیک کل دستگاه از طریق پورت ۵۳" else "Tunnel full-device traffic over UDP:53 via resolvers",
-                            color = TextMutedC,
-                            fontFamily = if (fa) Vazirmatn else ShareTechMono,
-                            fontSize = 10.sp,
+                            text = sortLabel,
+                            color = TextPrimaryC,
+                            fontFamily = bodyFamily(lang),
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 11.sp,
                         )
                     }
                 }
-                Pill(if (fa) "اتصال VPN" else "OPEN VPN")
             }
         }
 
-        Spacer(Modifier.size(8.dp))
-
-        // ---- StormDNS Auto-Tune (measured MTU profiles) ----
-        StormAutoTuneCard(vm = vm, fa = fa, onOpenVpn = onOpenVpn)
-
-        Spacer(Modifier.size(8.dp))
-
-        // ---- Worker Concurrency & Utility Actions ----
-        Row(
-            Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "${s.dnsWorkers}:",
-                    color = TextMutedC,
-                    fontFamily = if (fa) Vazirmatn else ShareTechMono,
-                    fontSize = 11.sp,
-                )
-                Spacer(Modifier.size(6.dp))
-                listOf(4, 8, 16, 32).forEach { w ->
-                    val selected = dns.workerCount == w
-                    Box(
-                        Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(if (selected) Accent.copy(alpha = 0.2f) else SurfaceC)
-                            .border(0.5.dp, if (selected) Accent else BorderC, RoundedCornerShape(4.dp))
-                            .clickable(enabled = !isRunning) { vm.setDnsWorkerCount(w) }
-                            .padding(horizontal = 6.dp, vertical = 3.dp),
-                    ) {
-                        Text("$w", color = if (selected) Accent else TextSecondaryC, fontFamily = ShareTechMono, fontSize = 10.sp)
-                    }
-                    Spacer(Modifier.size(4.dp))
-                }
-            }
-
-            // Utility Action Icons
-            Row {
-                IconButton(onClick = { showSearch = !showSearch }, modifier = Modifier.size(28.dp)) {
-                    Icon(Icons.Filled.Search, s.dnsSearchHint, tint = if (showSearch) Accent else TextMutedC, modifier = Modifier.size(17.dp))
-                }
-                IconButton(onClick = onShowAdd, modifier = Modifier.size(28.dp)) {
-                    Icon(Icons.Filled.Add, s.dnsAddCustom, tint = Accent, modifier = Modifier.size(18.dp))
-                }
-                IconButton(onClick = onShowImport, modifier = Modifier.size(28.dp)) {
-                    Icon(Icons.Filled.FileUpload, s.dnsImport, tint = BlueC, modifier = Modifier.size(18.dp))
-                }
-                IconButton(onClick = onCopyValid, modifier = Modifier.size(28.dp)) {
-                    Icon(Icons.Filled.ContentCopy, s.dnsExport, tint = GoldC, modifier = Modifier.size(16.dp))
-                }
-            }
-        }
-
-        // Optional Search Bar
-        AnimatedVisibility(visible = showSearch) {
-            Column {
-                Spacer(Modifier.size(4.dp))
-                OutlinedTextField(
-                    value = dns.searchQuery,
-                    onValueChange = { vm.setDnsSearchQuery(it) },
-                    placeholder = { Text(s.dnsSearchHint, color = TextMutedC, fontSize = 11.sp) },
+        // ── 5. RESOLVER CARDS (OR EMPTY STATE) ──
+        if (itemsList.isEmpty()) {
+            item(key = "empty") {
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(44.dp),
-                    singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = Accent,
-                        unfocusedBorderColor = BorderC,
-                        focusedTextColor = TextPrimaryC,
-                        unfocusedTextColor = TextPrimaryC,
-                    ),
-                )
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(SurfaceC)
+                        .border(1.dp, BorderC, RoundedCornerShape(16.dp))
+                        .padding(vertical = 28.dp, horizontal = 16.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(Icons.Filled.Search, null, tint = TextMutedC, modifier = Modifier.size(32.dp))
+                        Text(
+                            text = s.dnsNoMatches,
+                            color = TextSecondaryC,
+                            fontFamily = bodyFamily(lang),
+                            fontSize = 13.sp,
+                        )
+                        if (dns.selectedCategory != null || dns.searchQuery.isNotBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(AccentMuted)
+                                    .border(1.dp, AccentBorder, RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        vm.setDnsCategoryFilter(null)
+                                        vm.setDnsSearchQuery("")
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                            ) {
+                                Text(
+                                    text = s.dnsClearFilter,
+                                    color = Accent,
+                                    fontFamily = bodyFamily(lang),
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp,
+                                )
+                            }
+                        }
+                    }
+                }
             }
-        }
-
-        Spacer(Modifier.size(6.dp))
-
-        // ---- Category Filter Chips + Sort Dropdown ----
-        Row(
-            Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Row(
-                Modifier
-                    .weight(1f)
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                CategoryFilterChip(
-                    label = s.dnsCatAll,
-                    selected = dns.selectedCategory == null,
-                    fa = fa,
-                    onClick = { vm.setDnsCategoryFilter(null) },
-                )
-                CategoryFilterChip(
-                    label = s.dnsCatAntiSanction,
-                    selected = dns.selectedCategory == DnsProbe.ResolverCategory.ANTI_SANCTION,
-                    fa = fa,
-                    color = GoldC,
-                    onClick = { vm.setDnsCategoryFilter(DnsProbe.ResolverCategory.ANTI_SANCTION) },
-                )
-                CategoryFilterChip(
-                    label = s.dnsCatGlobal,
-                    selected = dns.selectedCategory == DnsProbe.ResolverCategory.GLOBAL,
-                    fa = fa,
-                    color = BlueC,
-                    onClick = { vm.setDnsCategoryFilter(DnsProbe.ResolverCategory.GLOBAL) },
-                )
-                CategoryFilterChip(
-                    label = s.dnsCatSecure,
-                    selected = dns.selectedCategory == DnsProbe.ResolverCategory.SECURE_DOH,
-                    fa = fa,
-                    color = Accent,
-                    onClick = { vm.setDnsCategoryFilter(DnsProbe.ResolverCategory.SECURE_DOH) },
-                )
-                CategoryFilterChip(
-                    label = s.dnsCatCustom,
-                    selected = dns.selectedCategory == DnsProbe.ResolverCategory.CUSTOM,
-                    fa = fa,
-                    color = OrangeC,
-                    onClick = { vm.setDnsCategoryFilter(DnsProbe.ResolverCategory.CUSTOM) },
-                )
-            }
-
-            Spacer(Modifier.size(6.dp))
-
-            // Sort Toggle Button
-            val nextSort = when (dns.sortMode) {
-                ScanViewModel.DnsSortMode.LATENCY -> ScanViewModel.DnsSortMode.NAME
-                ScanViewModel.DnsSortMode.NAME -> ScanViewModel.DnsSortMode.STATUS
-                ScanViewModel.DnsSortMode.STATUS -> ScanViewModel.DnsSortMode.LATENCY
-            }
-            val sortLabel = when (dns.sortMode) {
-                ScanViewModel.DnsSortMode.LATENCY -> "⚡ Latency"
-                ScanViewModel.DnsSortMode.NAME -> "A-Z Name"
-                ScanViewModel.DnsSortMode.STATUS -> "✓ Status"
-            }
-            Box(
-                Modifier
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(SurfaceC)
-                    .border(0.5.dp, BorderC, RoundedCornerShape(4.dp))
-                    .clickable { vm.setDnsSortMode(nextSort) }
-                    .padding(horizontal = 6.dp, vertical = 4.dp),
-            ) {
-                Text(sortLabel, color = TextSecondaryC, fontFamily = ShareTechMono, fontSize = 9.sp)
-            }
-        }
-
-        Spacer(Modifier.size(8.dp))
-
-        // ---- Resolvers List ----
-        val itemsList = dns.filteredResolvers
-        LazyColumn(
-            Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
+        } else {
             items(itemsList, key = { it.ip }) { r ->
                 val res = dns.results[r.ip]
                 ResolverRow(
@@ -665,7 +956,7 @@ private fun DnsTunerContent(
                     s = s,
                     onApply = {
                         vm.applyDns(r.ip)
-                        onSnack(s.dnsApplied)
+                        onSnack("${s.dnsApplied} (${r.ip})")
                     },
                     onDelete = if (r.category == DnsProbe.ResolverCategory.CUSTOM) {
                         { vm.deleteCustomResolver(r.ip) }
@@ -673,7 +964,77 @@ private fun DnsTunerContent(
                     onSnack = onSnack,
                 )
             }
-            item { Spacer(Modifier.size(16.dp)) }
+        }
+    }
+}
+
+@Composable
+private fun TunerStatTile(
+    label: String,
+    value: String,
+    accentColor: Color,
+    lang: Lang,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(SurfaceC.copy(alpha = 0.85f))
+            .border(1.dp, BorderC.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
+            .padding(vertical = 10.dp, horizontal = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text(
+            text = value,
+            color = accentColor,
+            fontFamily = ShareTechMono,
+            fontWeight = FontWeight.Bold,
+            fontSize = 18.sp,
+        )
+        Text(
+            text = label,
+            color = TextMutedC,
+            fontFamily = bodyFamily(lang),
+            fontSize = 11.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun TunerActionPill(
+    icon: ImageVector,
+    label: String,
+    tint: Color,
+    lang: Lang,
+    active: Boolean = false,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .height(38.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (active) tint.copy(alpha = 0.14f) else SurfaceC)
+            .border(1.dp, if (active) tint.copy(alpha = 0.6f) else BorderC, RoundedCornerShape(12.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 12.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(icon, null, tint = if (enabled) tint else TextFadedC, modifier = Modifier.size(15.dp))
+            Text(
+                text = label,
+                color = if (enabled) (if (active) tint else TextPrimaryC) else TextFadedC,
+                fontFamily = bodyFamily(lang),
+                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                fontSize = 12.sp,
+            )
         }
     }
 }
@@ -1260,6 +1621,7 @@ private fun MetricItem(label: String, value: String, color: Color) {
 @Composable
 private fun StormAutoTuneCard(vm: ScanViewModel, fa: Boolean, onOpenVpn: () -> Unit) {
     val s = LocalStrings.current
+    val lang = LocalLang.current
     val tune by vm.stormTune.collectAsStateWithLifecycle()
     val appliedId by vm.stormPresetId.collectAsStateWithLifecycle()
     val presets = if (tune.includeAggressive) {
@@ -1268,128 +1630,153 @@ private fun StormAutoTuneCard(vm: ScanViewModel, fa: Boolean, onOpenVpn: () -> U
         com.ahoura.asha_scanner_ip.core.storm.StormAutoTunePresets.stable
     }
 
-    CyberCard(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(4.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    if (fa) s.stormTune else s.stormTune.uppercase(),
-                    color = Accent,
-                    fontFamily = if (fa) Vazirmatn else ShareTechMono,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 12.sp,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    "${s.stormTuneActive}: ${appliedId.ifBlank { "-" }}",
-                    color = BlueC,
-                    fontFamily = ShareTechMono,
-                    fontSize = 9.sp,
-                )
-            }
-            Spacer(Modifier.size(4.dp))
+    ExpandableCyberCard(
+        title = s.dnsStormLabTitle,
+        subtitle = if (appliedId.isNotBlank()) "${s.stormTuneActive}: $appliedId" else s.dnsStormLabSubtitle,
+        initiallyExpanded = tune.running,
+        badgeText = if (tune.running) "${tune.done}/${tune.total}" else "UDP:53",
+        badgeColor = if (tune.running) Accent else BlueC,
+    ) {
+        Column(
+            modifier = Modifier.padding(top = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
             Text(
-                s.stormTuneDesc,
+                text = s.stormTuneDesc,
                 color = TextSecondaryC,
-                fontFamily = if (fa) Vazirmatn else ShareTechMono,
-                fontSize = 10.sp,
-                lineHeight = 14.sp,
+                fontFamily = bodyFamily(lang),
+                fontSize = 12.sp,
+                lineHeight = 18.sp,
             )
-            Spacer(Modifier.size(6.dp))
 
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                // Aggressive profiles toggle
+            // Action row: Aggressive toggle + Run/Stop + Open VPN
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 Box(
-                    Modifier
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(if (tune.includeAggressive) OrangeC.copy(alpha = 0.15f) else SurfaceC)
-                        .border(0.5.dp, if (tune.includeAggressive) OrangeC else BorderC, RoundedCornerShape(4.dp))
+                    modifier = Modifier
+                        .height(38.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (tune.includeAggressive) OrangeC.copy(alpha = 0.16f) else SurfaceAltC)
+                        .border(1.dp, if (tune.includeAggressive) OrangeC else BorderC, RoundedCornerShape(10.dp))
                         .clickable(enabled = !tune.running) { vm.setStormAggressive(!tune.includeAggressive) }
-                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                        .padding(horizontal = 10.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        s.stormTuneAggressive,
+                        text = s.stormTuneAggressive,
                         color = if (tune.includeAggressive) OrangeC else TextSecondaryC,
-                        fontFamily = if (fa) Vazirmatn else ShareTechMono,
-                        fontSize = 10.sp,
+                        fontFamily = bodyFamily(lang),
+                        fontWeight = if (tune.includeAggressive) FontWeight.Bold else FontWeight.Medium,
+                        fontSize = 11.sp,
                     )
                 }
-                Spacer(Modifier.weight(1f))
-                // Run / Stop control
+
                 Box(
-                    Modifier
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(if (tune.running) RedC.copy(alpha = 0.12f) else AccentMuted)
-                        .border(0.5.dp, if (tune.running) RedC else AccentBorder, RoundedCornerShape(4.dp))
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(38.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (tune.running) RedC.copy(alpha = 0.16f) else AccentMuted)
+                        .border(1.dp, if (tune.running) RedC else AccentBorder, RoundedCornerShape(10.dp))
                         .clickable {
                             if (tune.running) vm.stopStormAutoTune() else vm.startStormAutoTune()
-                        }
-                        .padding(horizontal = 12.dp, vertical = 5.dp),
+                        },
+                    contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        if (tune.running) {
-                            "${s.stormTuneStop} (${tune.done}/${tune.total})"
-                        } else {
-                            s.stormTuneRun
-                        },
+                        text = if (tune.running) "${s.stormTuneStop} (${tune.done}/${tune.total})" else s.stormTuneRun,
                         color = if (tune.running) RedC else Accent,
-                        fontFamily = ShareTechMono,
+                        fontFamily = bodyFamily(lang),
                         fontWeight = FontWeight.Bold,
-                        fontSize = 10.sp,
+                        fontSize = 12.sp,
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .height(38.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(BlueC.copy(alpha = 0.14f))
+                        .border(1.dp, BlueC.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                        .clickable(onClick = onOpenVpn)
+                        .padding(horizontal = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = if (fa) "اتصال VPN" else "VPN",
+                        color = BlueC,
+                        fontFamily = bodyFamily(lang),
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.sp,
                     )
                 }
             }
 
             tune.error?.let { err ->
-                Spacer(Modifier.size(6.dp))
                 Text(
-                    when (err) {
+                    text = when (err) {
                         "tune_needs_profile" -> s.stormTuneNeedProfile
                         "tune_needs_idle" -> s.stormTuneNeedsIdle
                         else -> err
                     },
                     color = RedC,
-                    fontFamily = if (fa) Vazirmatn else ShareTechMono,
-                    fontSize = 10.sp,
+                    fontFamily = bodyFamily(lang),
+                    fontSize = 12.sp,
                 )
             }
 
             if (tune.results.isNotEmpty()) {
-                Spacer(Modifier.size(6.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     presets.forEach { preset ->
                         val kbps = tune.results[preset.id]
                         val isWinner = tune.winnerId == preset.id
                         val isApplied = appliedId == preset.id
                         Row(
-                            Modifier
+                            modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(if (isWinner) Accent.copy(alpha = 0.08f) else Color.Transparent)
-                                .clickable(enabled = !tune.running) {
-                                    vm.applyStormPreset(preset.id)
-                                }
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    when {
+                                        isWinner -> Accent.copy(alpha = 0.10f)
+                                        isApplied -> BlueC.copy(alpha = 0.08f)
+                                        else -> SurfaceAltC.copy(alpha = 0.5f)
+                                    }
+                                )
+                                .border(
+                                    1.dp,
+                                    when {
+                                        isWinner -> AccentBorder
+                                        isApplied -> BlueC.copy(alpha = 0.45f)
+                                        else -> BorderC.copy(alpha = 0.5f)
+                                    },
+                                    RoundedCornerShape(10.dp),
+                                )
+                                .clickable(enabled = !tune.running) { vm.applyStormPreset(preset.id) }
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                (if (fa) preset.label else preset.label.uppercase()) +
-                                    if (isWinner) " ⚡" else "",
+                                text = (if (fa) preset.label else preset.label.uppercase()) + if (isWinner) " ⚡" else "",
                                 color = when {
                                     isWinner -> Accent
                                     isApplied -> BlueC
                                     else -> TextPrimaryC
                                 },
                                 fontFamily = ShareTechMono,
-                                fontSize = 10.sp,
+                                fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.weight(1f),
                                 maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                             val errText = tune.errors[preset.id]
                             Text(
-                                when {
+                                text = when {
                                     kbps != null -> "$kbps KB/s"
-                                    tune.results.containsKey(preset.id) && errText != null -> "×"
+                                    tune.results.containsKey(preset.id) && errText != null -> "✕"
                                     else -> "·"
                                 },
                                 color = when {
@@ -1399,18 +1786,18 @@ private fun StormAutoTuneCard(vm: ScanViewModel, fa: Boolean, onOpenVpn: () -> U
                                     else -> TextMutedC
                                 },
                                 fontFamily = ShareTechMono,
-                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp,
                             )
                         }
                     }
                 }
                 if (tune.winnerId != null && !tune.running) {
-                    Spacer(Modifier.size(4.dp))
                     Text(
-                        s.stormTuneApplied,
+                        text = s.stormTuneApplied,
                         color = AccentDim,
-                        fontFamily = if (fa) Vazirmatn else ShareTechMono,
-                        fontSize = 9.sp,
+                        fontFamily = bodyFamily(lang),
+                        fontSize = 11.sp,
                     )
                 }
             }
@@ -1426,20 +1813,23 @@ private fun CategoryFilterChip(
     color: Color = Accent,
     onClick: () -> Unit,
 ) {
+    val lang = LocalLang.current
     Box(
-        Modifier
-            .clip(RoundedCornerShape(4.dp))
-            .background(if (selected) color.copy(alpha = 0.15f) else SurfaceC)
-            .border(0.5.dp, if (selected) color else BorderC, RoundedCornerShape(4.dp))
+        modifier = Modifier
+            .height(36.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (selected) color.copy(alpha = 0.16f) else SurfaceC)
+            .border(1.dp, if (selected) color else BorderC, RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+            .padding(horizontal = 12.dp),
+        contentAlignment = Alignment.Center,
     ) {
         Text(
-            label,
+            text = label,
             color = if (selected) color else TextSecondaryC,
-            fontFamily = if (fa) Vazirmatn else ShareTechMono,
-            fontSize = 10.sp,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+            fontFamily = bodyFamily(lang),
+            fontSize = 12.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
         )
     }
 }
@@ -1456,206 +1846,335 @@ private fun ResolverRow(
     onDelete: (() -> Unit)? = null,
     onSnack: (String) -> Unit,
 ) {
+    val lang = LocalLang.current
     var expanded by remember { mutableStateOf(false) }
     val latency = result?.latencyMs
     val clipboard = LocalClipboardManager.current
 
+    val tagColor = when (resolver.category) {
+        DnsProbe.ResolverCategory.ANTI_SANCTION -> GoldC
+        DnsProbe.ResolverCategory.CUSTOM -> OrangeC
+        DnsProbe.ResolverCategory.SECURE_DOH -> Accent
+        DnsProbe.ResolverCategory.GLOBAL -> BlueC
+    }
+    val tagText = when (resolver.category) {
+        DnsProbe.ResolverCategory.ANTI_SANCTION -> "IR"
+        DnsProbe.ResolverCategory.CUSTOM -> "CU"
+        DnsProbe.ResolverCategory.SECURE_DOH -> "DoH"
+        DnsProbe.ResolverCategory.GLOBAL -> "GL"
+    }
+    val latencyColor = when {
+        latency != null && latency < 60 -> Accent
+        latency != null && latency < 150 -> OrangeC
+        latency != null -> RedC
+        result?.nativeValid == true -> AccentDim
+        result != null -> RedC
+        else -> TextMutedC
+    }
+    val msText = when {
+        latency != null -> "${latency}ms"
+        result?.nativeValid == true -> "OK"
+        result != null -> "✕"
+        else -> "—"
+    }
+
     Column(
-        Modifier
+        modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(5.dp))
-            .background(if (isFastest) Accent.copy(alpha = 0.08f) else SurfaceC)
-            .border(
-                0.5.dp,
+            .clip(RoundedCornerShape(15.dp))
+            .background(
                 when {
+                    isApplied -> BlueC.copy(alpha = 0.08f)
+                    isFastest -> Accent.copy(alpha = 0.08f)
+                    else -> SurfaceC
+                }
+            )
+            .border(
+                width = if (isApplied || isFastest) 1.2.dp else 1.dp,
+                color = when {
+                    isApplied -> BlueC.copy(alpha = 0.7f)
                     isFastest -> AccentBorder
-                    isApplied -> BlueC.copy(alpha = 0.5f)
                     else -> BorderC
                 },
-                RoundedCornerShape(5.dp),
+                shape = RoundedCornerShape(15.dp),
             )
             .clickable { expanded = !expanded }
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .padding(horizontal = 14.dp, vertical = 12.dp),
     ) {
         Row(
-            Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            // Category Tag
-            val tagColor = when (resolver.category) {
-                DnsProbe.ResolverCategory.ANTI_SANCTION -> GoldC
-                DnsProbe.ResolverCategory.CUSTOM -> OrangeC
-                DnsProbe.ResolverCategory.SECURE_DOH -> BlueC
-                DnsProbe.ResolverCategory.GLOBAL -> BlueC
-            }
-            val tagText = when (resolver.category) {
-                DnsProbe.ResolverCategory.ANTI_SANCTION -> "IR"
-                DnsProbe.ResolverCategory.CUSTOM -> "CU"
-                DnsProbe.ResolverCategory.SECURE_DOH -> "DOH"
-                DnsProbe.ResolverCategory.GLOBAL -> "GL"
-            }
+            // Crisp Category Badge
             Box(
-                Modifier
-                    .clip(RoundedCornerShape(3.dp))
-                    .background(tagColor.copy(alpha = 0.12f))
-                    .border(0.5.dp, tagColor.copy(alpha = 0.4f), RoundedCornerShape(3.dp))
-                    .padding(horizontal = 4.dp, vertical = 1.dp),
+                modifier = Modifier
+                    .size(width = 36.dp, height = 36.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(tagColor.copy(alpha = 0.14f))
+                    .border(1.dp, tagColor.copy(alpha = 0.4f), RoundedCornerShape(10.dp)),
+                contentAlignment = Alignment.Center,
             ) {
-                Text(tagText, color = tagColor, fontFamily = ShareTechMono, fontSize = 8.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    text = tagText,
+                    color = tagColor,
+                    fontFamily = ShareTechMono,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                )
             }
 
-            Spacer(Modifier.size(8.dp))
-
-            Column(Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+            // Resolver Name + IP + Badges
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                     Text(
-                        resolver.name,
+                        text = resolver.name,
                         color = if (isFastest) Accent else TextPrimaryC,
-                        fontFamily = ShareTechMono,
+                        fontFamily = displayFamily(lang),
                         fontWeight = FontWeight.Bold,
-                        fontSize = 12.sp,
+                        fontSize = 14.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
                     )
                     if (isFastest) {
-                        Spacer(Modifier.size(6.dp))
-                        Text("⚡", fontSize = 10.sp)
-                    }
-                    if (resolver.dohUrl != null) {
-                        Spacer(Modifier.size(5.dp))
                         Box(
-                            Modifier
-                                .clip(RoundedCornerShape(3.dp))
-                                .background(BlueC.copy(alpha = 0.15f))
-                                .border(0.5.dp, BlueC.copy(alpha = 0.4f), RoundedCornerShape(3.dp))
-                                .padding(horizontal = 3.dp, vertical = 1.dp),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(AccentMuted)
+                                .padding(horizontal = 5.dp, vertical = 1.dp),
                         ) {
-                            Text("DoH", color = BlueC, fontFamily = ShareTechMono, fontSize = 7.sp, fontWeight = FontWeight.Bold)
+                            Text(
+                                text = "⚡ #1",
+                                color = Accent,
+                                fontFamily = ShareTechMono,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
                         }
                     }
-                    if (isApplied) {
-                        Spacer(Modifier.size(6.dp))
-                        Text("●", color = BlueC, fontSize = 10.sp)
+                    if (resolver.dohUrl != null && resolver.category != DnsProbe.ResolverCategory.SECURE_DOH) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(BlueC.copy(alpha = 0.15f))
+                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                        ) {
+                            Text(
+                                text = "DoH",
+                                color = BlueC,
+                                fontFamily = ShareTechMono,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
                     }
                 }
-                Text(resolver.ip, color = TextSecondaryC, fontFamily = ShareTechMono, fontSize = 10.sp)
+                Text(
+                    text = resolver.ip,
+                    color = TextSecondaryC,
+                    fontFamily = ShareTechMono,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
 
-            // Delete button for custom resolvers
-            if (onDelete != null) {
-                IconButton(onClick = onDelete, modifier = Modifier.size(24.dp)) {
-                    Icon(Icons.Filled.Delete, null, tint = RedC.copy(alpha = 0.6f), modifier = Modifier.size(14.dp))
+            // Latency Signal Pill
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(latencyColor.copy(alpha = 0.12f))
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
+            ) {
+                if (latency != null) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(latencyColor),
+                    )
                 }
-                Spacer(Modifier.size(4.dp))
+                Text(
+                    text = msText,
+                    color = latencyColor,
+                    fontFamily = ShareTechMono,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                )
             }
 
-            val msText = when {
-                latency != null -> "$latency ms"
-                result?.nativeValid == true -> "✓"
-                result != null -> "—"
-                else -> "·"
+            // Direct 1-Tap Apply / Active Pill (no need to expand to apply!)
+            Box(
+                modifier = Modifier
+                    .height(34.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (isApplied) BlueC else AccentMuted)
+                    .border(
+                        width = 1.dp,
+                        color = if (isApplied) BlueC else AccentBorder,
+                        shape = RoundedCornerShape(10.dp),
+                    )
+                    .clickable(enabled = !isApplied, onClick = onApply)
+                    .padding(horizontal = 10.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (isApplied) {
+                        Icon(Icons.Filled.Check, null, tint = OnAccent, modifier = Modifier.size(13.dp))
+                    }
+                    Text(
+                        text = if (isApplied) s.dnsActiveBadge else s.dnsUseBtn,
+                        color = if (isApplied) OnAccent else Accent,
+                        fontFamily = bodyFamily(lang),
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.sp,
+                    )
+                }
             }
-            Text(
-                msText,
-                color = when {
-                    latency != null && latency < 60 -> AccentDim
-                    latency != null && latency < 150 -> OrangeC
-                    latency != null -> RedC
-                    result?.nativeValid == true -> AccentDim
-                    result != null -> RedC
-                    else -> TextFadedC
-                },
-                fontFamily = ShareTechMono,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Bold,
-            )
         }
 
-        // Expanded metadata & actions view
+        // Expanded Details Drawer
         AnimatedVisibility(visible = expanded) {
-            Column(Modifier.padding(top = 8.dp)) {
+            Column(
+                modifier = Modifier.padding(top = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                HorizontalDivider(color = BorderC.copy(alpha = 0.6f), thickness = 0.5.dp)
+
                 if (!resolver.description.isNullOrBlank()) {
                     Text(
-                        resolver.description,
-                        color = TextMutedC,
-                        fontFamily = if (fa) Vazirmatn else ShareTechMono,
-                        fontSize = 10.sp,
-                        lineHeight = 13.sp,
+                        text = resolver.description,
+                        color = TextSecondaryC,
+                        fontFamily = bodyFamily(lang),
+                        fontSize = 12.sp,
+                        lineHeight = 18.sp,
                     )
-                    Spacer(Modifier.size(6.dp))
                 }
 
                 if (!resolver.secondaryIp.isNullOrBlank()) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(SurfaceAltC)
+                            .clickable {
+                                clipboard.setText(AnnotatedString(resolver.secondaryIp))
+                                onSnack("${s.dnsCopyIp}: ${resolver.secondaryIp}")
+                            }
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
                         Text(
-                            "${s.dnsSecondaryIp}: ${resolver.secondaryIp}",
-                            color = TextSecondaryC,
+                            text = "${s.dnsSecondaryIp}: ${resolver.secondaryIp}",
+                            color = TextPrimaryC,
                             fontFamily = ShareTechMono,
-                            fontSize = 10.sp,
+                            fontSize = 12.sp,
                         )
-                        Spacer(Modifier.size(6.dp))
-                        Icon(
-                            Icons.Filled.ContentCopy,
-                            s.dnsCopyIp,
-                            tint = TextMutedC,
-                            modifier = Modifier
-                                .size(12.dp)
-                                .clickable {
-                                    clipboard.setText(AnnotatedString(resolver.secondaryIp))
-                                    onSnack("${s.dnsCopyIp}: ${resolver.secondaryIp}")
-                                },
-                        )
+                        Icon(Icons.Filled.ContentCopy, s.dnsCopyIp, tint = TextMutedC, modifier = Modifier.size(15.dp))
                     }
-                    Spacer(Modifier.size(4.dp))
                 }
 
                 if (!resolver.dohUrl.isNullOrBlank()) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(BlueC.copy(alpha = 0.10f))
+                            .border(0.5.dp, BlueC.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                            .clickable {
+                                clipboard.setText(AnnotatedString(resolver.dohUrl))
+                                onSnack(s.dnsCopyDoh)
+                            }
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(Icons.Filled.Lock, null, tint = BlueC, modifier = Modifier.size(14.dp))
                         Text(
-                            "DoH: ${resolver.dohUrl}",
+                            text = resolver.dohUrl,
                             color = BlueC,
                             fontFamily = ShareTechMono,
-                            fontSize = 9.sp,
+                            fontSize = 11.sp,
                             maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
-                        Spacer(Modifier.size(6.dp))
-                        Icon(
-                            Icons.Filled.ContentCopy,
-                            s.dnsCopyDoh,
-                            tint = BlueC,
-                            modifier = Modifier
-                                .size(12.dp)
-                                .clickable {
-                                    clipboard.setText(AnnotatedString(resolver.dohUrl))
-                                    onSnack(s.dnsCopyDoh)
-                                },
-                        )
+                        Icon(Icons.Filled.ContentCopy, s.dnsCopyDoh, tint = BlueC, modifier = Modifier.size(15.dp))
                     }
-                    Spacer(Modifier.size(6.dp))
                 }
 
+                // Bottom utility row: Copy Primary IP + Delete (if custom)
                 Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    TextButton(
-                        onClick = {
-                            clipboard.setText(AnnotatedString(resolver.ip))
-                            onSnack("${s.dnsCopyIp}: ${resolver.ip}")
-                        },
-                    ) {
-                        Text(s.dnsCopyIp, color = TextSecondaryC, fontSize = 10.sp, fontFamily = ShareTechMono)
-                    }
-                    Spacer(Modifier.size(6.dp))
                     Box(
-                        Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(Accent.copy(alpha = 0.15f))
-                            .border(0.5.dp, AccentBorder, RoundedCornerShape(4.dp))
-                            .clickable(onClick = onApply)
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(36.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(SurfaceAltC)
+                            .border(1.dp, BorderC, RoundedCornerShape(10.dp))
+                            .clickable {
+                                clipboard.setText(AnnotatedString(resolver.ip))
+                                onSnack("${s.dnsCopyIp}: ${resolver.ip}")
+                            },
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Text(s.dnsApplyVpn, color = Accent, fontSize = 10.sp, fontFamily = if (fa) Vazirmatn else ShareTechMono, fontWeight = FontWeight.Bold)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(Icons.Filled.ContentCopy, null, tint = TextSecondaryC, modifier = Modifier.size(14.dp))
+                            Text(
+                                text = s.dnsCopyIp,
+                                color = TextPrimaryC,
+                                fontFamily = bodyFamily(lang),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+                    }
+
+                    if (onDelete != null) {
+                        Box(
+                            modifier = Modifier
+                                .height(36.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(RedC.copy(alpha = 0.14f))
+                                .border(1.dp, RedC.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                                .clickable(onClick = onDelete)
+                                .padding(horizontal = 12.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(Icons.Filled.Delete, null, tint = RedC, modifier = Modifier.size(15.dp))
+                                Text(
+                                    text = s.dnsDelete,
+                                    color = RedC,
+                                    fontFamily = bodyFamily(lang),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        }
                     }
                 }
             }
