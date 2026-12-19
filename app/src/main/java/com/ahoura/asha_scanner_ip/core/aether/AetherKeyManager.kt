@@ -65,9 +65,14 @@ object AetherKeyManager {
         if (!file.exists() || !file.canRead() || file.length() < 20) return null
         return try {
             val text = file.readText()
-            // A MASQUE identity without a device certificate is a non-MASQUE placeholder and unusable.
-            if (file.name.contains("masque", ignoreCase = true) && text.contains("cert_pem = \"\"")) {
-                return null
+            // A MASQUE identity without a real PEM certificate & private key is unusable.
+            if (file.name.contains("masque", ignoreCase = true) && !file.name.contains("gool", ignoreCase = true)) {
+                if (text.contains("cert_pem = \"\"") ||
+                    !text.contains("BEGIN CERTIFICATE") ||
+                    !text.contains("BEGIN PRIVATE KEY")
+                ) {
+                    return null
+                }
             }
             var deviceId = ""
             var ipv4 = ""
@@ -103,6 +108,42 @@ object AetherKeyManager {
         } catch (e: Exception) {
             Log.w(TAG, "Failed to parse identity file ${file.name}: ${e.message}")
             null
+        }
+    }
+
+    /**
+     * Migrates all legacy `uac-pow*.toml` identities created by v0.9.0 / old JNI core
+     * to canonical `aether*.toml` paths used by `libaether_cli.so` (Aether v2.5.0).
+     * Never overwrites an already-valid `aether*.toml` file.
+     */
+    fun migrateLegacyIdentities(context: Context) {
+        val pairs = listOf(
+            "uac-pow.toml" to FILE_WG_PRIMARY,
+            "uac-pow-secondary.toml" to FILE_WG_SECONDARY,
+            "uac-pow-masque.toml" to FILE_MASQUE_PRIMARY,
+            "uac-pow-masque-secondary.toml" to FILE_MASQUE_SECONDARY,
+            "uac-pow-masque-gool.toml" to FILE_WOM_INNER,
+        )
+        for ((legacyName, canonicalName) in pairs) {
+            val dst = File(context.filesDir, canonicalName)
+            if (parseIdentity(dst) != null) continue
+            val src = File(context.filesDir, legacyName)
+            if (!src.exists()) continue
+            // Validate legacy file using canonical filename rules (so masque cert check runs)
+            val validLegacy = runCatching {
+                val text = src.readText()
+                if (canonicalName.contains("masque", ignoreCase = true) && !canonicalName.contains("gool", ignoreCase = true)) {
+                    text.contains("BEGIN CERTIFICATE") && text.contains("BEGIN PRIVATE KEY") && text.contains("device_id")
+                } else {
+                    (text.contains("wg_private_key") || text.contains("private_key")) && text.contains("device_id")
+                }
+            }.getOrDefault(false)
+            if (validLegacy) {
+                runCatching {
+                    src.copyTo(dst, overwrite = true)
+                    ConnectionLog.record("$TAG: migrated legacy $legacyName -> $canonicalName")
+                }
+            }
         }
     }
 
@@ -165,18 +206,20 @@ object AetherKeyManager {
     }
 
     /**
-     * Automatically ensures required keys for [protocol] exist and are valid.
-     * If missing or placeholder/corrupt, clears broken target files (since aether --register
-     * skips existing files) and provisions fresh keys via direct + fallback ladder.
+     * Blocking variant of [ensureKeysFor] for VPN worker threads.
+     * Migrates legacy `uac-pow*.toml` identities first, removes broken/placeholder files,
+     * and provisions fresh keys via the carrier-aware direct + SHARD fallback ladder
+     * (tearing down SHARD cleanly once keys are written so the live tunnel dials direct).
      */
-    suspend fun ensureKeysFor(
+    fun ensureKeysBlocking(
         context: Context,
         protocol: String,
         onProgress: (String) -> Unit = {},
-    ): Boolean = withContext(Dispatchers.IO) {
+    ): Boolean {
+        migrateLegacyIdentities(context)
         if (hasKeysFor(context, protocol)) {
             Log.d(TAG, "WARP keys for $protocol already present and verified")
-            return@withContext true
+            return true
         }
 
         // Remove only broken/placeholder files required for this protocol so `--register`
@@ -191,7 +234,20 @@ object AetherKeyManager {
         val target = registerTargetForProtocol(protocol)
         Log.i(TAG, "WARP keys missing for $protocol, auto-provisioning target '$target'…")
         onProgress("Acquiring Cloudflare credentials ($protocol)…")
-        registerKeys(context, target, onProgress)
+        return registerKeys(context, target, onProgress)
+    }
+
+    /**
+     * Automatically ensures required keys for [protocol] exist and are valid.
+     * If missing or placeholder/corrupt, clears broken target files (since aether --register
+     * skips existing files) and provisions fresh keys via direct + fallback ladder.
+     */
+    suspend fun ensureKeysFor(
+        context: Context,
+        protocol: String,
+        onProgress: (String) -> Unit = {},
+    ): Boolean = withContext(Dispatchers.IO) {
+        ensureKeysBlocking(context, protocol, onProgress)
     }
 
     /**

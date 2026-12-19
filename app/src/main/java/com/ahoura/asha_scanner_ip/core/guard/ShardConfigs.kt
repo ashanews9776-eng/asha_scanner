@@ -101,6 +101,8 @@ data class ShardNode(
      * which is how many HTTP requests share one connection on that transport.
      */
     val extra: String = "",
+    /** `mode` for xhttp (`auto`, `packet-up`, `stream-up`, `stream-one`). */
+    val xhttpMode: String = "auto",
     /** The `#fragment` label, decoded. Diagnostic only — never shown as-is. */
     val label: String,
 ) {
@@ -183,8 +185,45 @@ object ShardConfigs {
     /** SharedPreferences key for user's custom Cloudflare IP. */
     private const val CUSTOM_CF_IP_PREF = "shard_custom_cf_ip"
 
-    /** Schemes we can actually run. Anything else in the file is skipped. */
-    private val SUPPORTED = setOf("vless", "trojan", "anytls")
+    /** Schemes Xray can actually run cleanly. Anything else in the file is skipped. */
+    private val SUPPORTED = setOf("vless", "trojan")
+
+    private fun isUnroutableLocalHost(address: String): Boolean {
+        val h = address.trim().lowercase(Locale.US)
+        return h.isEmpty() ||
+            h == "localhost" ||
+            h == "0.0.0.0" ||
+            h == "::1" ||
+            h.startsWith("127.")
+    }
+
+    /**
+     * Validates an xhttp `extra` JSON blob before handing it to Xray.
+     *
+     * Upstream free-config aggregators occasionally publish double-encoded
+     * `extra` blobs such as `{"scMaxEachPostBytes":"+1000000","+\"noGRPCHeader\"":"+false"}`.
+     * Passing a single malformed `extra` into a 24-outbound `probe.json` makes
+     * `libxray.so` refuse to load the entire config and kills all 24 candidates.
+     * Returns null when the blob is malformed so the node still runs with Xray's
+     * clean xhttp defaults.
+     */
+    internal fun sanitizeXhttpExtra(raw: String): JSONObject? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        val obj = runCatching { JSONObject(trimmed) }.getOrNull() ?: return null
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            if (k.isBlank() || k.contains('"') || k.contains('\\') || k.startsWith("+")) {
+                return null
+            }
+            val v = obj.opt(k)
+            if (v is String && (v.startsWith("+") || v.contains("\\\""))) {
+                return null
+            }
+        }
+        return obj
+    }
 
     /**
      * Get the user's custom Cloudflare IP, if set.
@@ -257,6 +296,9 @@ object ShardConfigs {
         val query = hostPortAndQuery.substringAfter('?', "")
         val address = hostPort.substringBeforeLast(':', "")
         if (address.contains("[") || address.contains("]")) return null
+        // Reject loopback/local SNI-spoofing relay entries (e.g. 127.0.0.1:40443)
+        // that third-party feeds bundle for desktop spoofing tools.
+        if (isUnroutableLocalHost(address)) return null
         val port = hostPort.substringAfterLast(':', "").toIntOrNull() ?: return null
         if (address.isEmpty() || port !in 1..65535) return null
 
@@ -303,6 +345,7 @@ object ShardConfigs {
             realitySpiderX = params["spx"].orEmpty(),
             realityMldsa65Verify = params["pqv"].orEmpty(),
             extra = params["extra"].orEmpty(),
+            xhttpMode = params["mode"].orEmpty().trim().lowercase(Locale.US).ifEmpty { "auto" },
             label = label,
         )
     } catch (_: Exception) {
@@ -391,10 +434,10 @@ object ShardConfigs {
             // ShardNode doc: these three values are numerically interlocked and
             // must not be normalised or defaulted.
             if (node.finalMask.isNotEmpty()) {
-                // Parsed rather than concatenated as a string, so a malformed `fm`
-                // is caught here — where the node can simply be skipped — instead
-                // of making the whole config unparseable at launch.
-                put("finalmask", JSONObject(node.finalMask))
+                // Parsed safely so a malformed `fm` never aborts a 24-node probe config.
+                runCatching { JSONObject(node.finalMask) }.getOrNull()?.let {
+                    put("finalmask", it)
+                }
             }
             if (node.security == "tls") {
                 put(
@@ -433,10 +476,11 @@ object ShardConfigs {
                     JSONObject().apply {
                         put("path", node.path)
                         put("host", node.host)
-                        put("mode", "auto")
-                        if (node.extra.isNotEmpty()) {
-                            runCatching { put("extra", JSONObject(node.extra)) }
-                        }
+                        val validMode = node.xhttpMode.takeIf {
+                            it in setOf("auto", "packet-up", "stream-up", "stream-one")
+                        } ?: "auto"
+                        put("mode", validMode)
+                        sanitizeXhttpExtra(node.extra)?.let { put("extra", it) }
                     }
                 )
             } else {

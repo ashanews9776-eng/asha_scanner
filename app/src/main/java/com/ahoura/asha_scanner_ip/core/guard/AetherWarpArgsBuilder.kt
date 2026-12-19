@@ -42,6 +42,7 @@ object AetherWarpArgsBuilder {
         val upstreamProxy: String = "",           // socks5://127.0.0.1:port
         val dnsServers: String = "",
         val mtu: Int = 1280,
+        val customMtu: Boolean = false,
         val echConfig: String = "",
         val team: String = "",
         val accessClientId: String = "",
@@ -51,7 +52,7 @@ object AetherWarpArgsBuilder {
         val tlsGroups: String = "",
         val nat64: String = "auto",
         val opener: String = "auto",
-        val startupSecs: Int = 35,
+        val startupSecs: Int = 60,
         val validateSecs: Int = 15,
     )
 
@@ -114,9 +115,14 @@ object AetherWarpArgsBuilder {
         }
         env["AETHER_IP"] = ipMode
 
-        // MASQUE transport, Floating SNI, H2 fragmentation, or H3 opener.
+        // MASQUE transport, Floating SNI (single or comma-separated rotation list),
+        // H2 fragmentation, or H3 opener.
         if (masqueBased) {
-            val sni = CoreConfig.masqueSniOf(spec.masqueSni) ?: CoreConfig.MASQUE_SNI_DEFAULT
+            val sniList = spec.masqueSni
+                .split(',')
+                .mapNotNull { CoreConfig.masqueSniOf(it) }
+                .distinctBy { it.lowercase() }
+            val sni = if (sniList.isNotEmpty()) sniList.joinToString(",") else CoreConfig.MASQUE_SNI_DEFAULT
             args += listOf("--masque-sni", sni)
             env["AETHER_MASQUE_SNI"] = sni
 
@@ -210,14 +216,21 @@ object AetherWarpArgsBuilder {
             env["AETHER_DNS"] = spec.dnsServers.trim()
         }
 
-        // Keep engine netstack MTU synchronized with Android TUN MTU.
-        val clampedMtu = spec.mtu.coerceIn(MtuConfig.MIN_MTU, MtuConfig.MAX_MTU)
-        if (masqueBased) {
-            env["AETHER_MASQUE_MTU"] = clampedMtu.toString()
+        // Keep engine netstack MTU synchronized with Android TUN MTU when customized
+        // or measured by Auto-MTU; otherwise let Aether keep its optimal built-in MTU
+        // (e.g. 1500 inner MTU on MASQUE H2, matching MSN-GUARD v3.5).
+        if (spec.customMtu) {
+            val clampedMtu = spec.mtu.coerceIn(MtuConfig.MIN_MTU, MtuConfig.MAX_MTU)
+            if (masqueBased) {
+                env["AETHER_MASQUE_MTU"] = clampedMtu.toString()
+            }
+            if (effectiveProto == "wg" || isGoolClassic || isWom) {
+                env["AETHER_WG_MTU"] = clampedMtu.toString()
+            }
         }
-        if (effectiveProto == "wg" || isGoolClassic || isWom) {
-            env["AETHER_WG_MTU"] = clampedMtu.toString()
-        }
+        // Enable internal stats counters (matching MSN-GUARD v3.5).
+        env["AETHER_STATS"] = "1"
+        env["AETHER_STATS_SECS"] = "86400"
 
         // Zero Trust / Teams credentials.
         if (spec.team.isNotBlank()) {
@@ -249,22 +262,25 @@ object AetherWarpArgsBuilder {
         upstreamProxy: String = "",
         mtu: Int = MtuConfig.forWarpProtocol(context, protocol.uppercase()),
         allowManualPeer: Boolean = true,
+        h2FragmentOverride: Boolean? = null,
+        scanModeOverride: String? = null,
+        quickReconnectOverride: Boolean? = null,
+        noizeOverride: String? = null,
+        expandSniFallbacks: Boolean = false,
+        startupSecsOverride: Int? = null,
     ): Spec {
         val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
         fun text(key: String, fallback: String = "") =
             prefs.getString(key, fallback)?.trim().orEmpty()
 
+        // Ensure ALL 5 legacy v0.9.0 `uac-pow*.toml` identities are migrated to `aether*.toml`.
+        com.ahoura.asha_scanner_ip.core.aether.AetherKeyManager.migrateLegacyIdentities(context)
         val identityFile = File(context.filesDir, "aether.toml")
-        // Migrate legacy uac-pow.toml identity if aether.toml does not exist yet.
-        val legacyIdentity = File(context.filesDir, "uac-pow.toml")
-        if (!identityFile.exists() && legacyIdentity.exists()) {
-            runCatching { legacyIdentity.copyTo(identityFile, overwrite = false) }
-        }
 
         val transport = transportOverride?.lowercase()
             ?: CoreConfig.resolveMasqueTransport(context, protocol)
         val tlsOptions = CoreConfig.getTlsOptions(context)
-        val h2Frag = if (tlsOptions.fragmentMode == TlsFragmentMode.CUSTOM) true
+        val h2Frag = h2FragmentOverride ?: if (tlsOptions.fragmentMode == TlsFragmentMode.CUSTOM) true
         else CoreConfig.resolveH2Fragmentation(context)
 
         val manualEndpoint = if (allowManualPeer) {
@@ -275,9 +291,20 @@ object AetherWarpArgsBuilder {
             ""
         }
 
-        val scanMode = text("default_scan_mode", "turbo").ifBlank { "turbo" }
+        val scanMode = scanModeOverride?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+            ?: text("default_scan_mode", "turbo").ifBlank { "turbo" }
         val ipFamily = text("default_scan", "v4").ifBlank { "v4" }
-        val quickReconnect = !text("endpoint_discovery", "cache").equals("fresh", ignoreCase = true)
+        val quickReconnect = quickReconnectOverride
+            ?: !text("endpoint_discovery", "cache").equals("fresh", ignoreCase = true)
+
+        val method = MtuConfig.methodForProtocol(protocol.uppercase())
+        val hasCustomMtu = method != null && (
+            MtuConfig.isCustom(context, method) || MtuAutoScan.sessionValue(method) != null
+        )
+        val isDualHop = protocol.trim().lowercase() in setOf("gool", "wow", "warp-in-warp", "wiw", "wom", "wg-over-masque", "mim", "masque-in-masque")
+        val effectiveStartupSecs = startupSecsOverride ?: if (isDualHop) 90 else 60
+        // Only pass a user-configured manual upstream_proxy — NEVER a temporary SHARD provisioning proxy!
+        val effectiveUpstream = upstreamProxy.ifBlank { text("upstream_proxy") }
 
         return Spec(
             protocol = protocol,
@@ -285,7 +312,7 @@ object AetherWarpArgsBuilder {
             bindAddress = bindAddress,
             httpProxyAddress = httpProxyAddress,
             masqueTransport = transport,
-            masqueSni = CoreConfig.masqueSni(context),
+            masqueSni = CoreConfig.masqueSniListArg(context, includeFallbacks = expandSniFallbacks),
             h2Fragment = h2Frag,
             fragmentSize = if (tlsOptions.fragmentMode == TlsFragmentMode.CUSTOM) tlsOptions.fragmentSize else "",
             fragmentDelay = if (tlsOptions.fragmentMode == TlsFragmentMode.CUSTOM) tlsOptions.fragmentDelay else "",
@@ -293,11 +320,12 @@ object AetherWarpArgsBuilder {
             scanMode = scanMode,
             ipFamily = ipFamily,
             quickReconnect = quickReconnect,
-            obfuscationProfile = CoreConfig.obfuscationProfileForProtocol(context, protocol),
+            obfuscationProfile = noizeOverride ?: CoreConfig.obfuscationProfileForProtocol(context, protocol),
             manualPeer = manualEndpoint,
-            upstreamProxy = upstreamProxy,
+            upstreamProxy = effectiveUpstream,
             dnsServers = text("dns_servers"),
             mtu = mtu,
+            customMtu = hasCustomMtu,
             echConfig = if (tlsOptions.customEch) tlsOptions.echConfigList else "",
             team = text("zero_trust_team").ifBlank { SecureStore.getSecret(context, "zero_trust_team") },
             accessClientId = SecureStore.getSecret(context, "zero_trust_client_id"),
@@ -305,6 +333,7 @@ object AetherWarpArgsBuilder {
             accessToken = SecureStore.getSecret(context, "zero_trust_token"),
             accessEmail = SecureStore.getSecret(context, "zero_trust_email"),
             tlsGroups = text("tls_curve_preset", "chrome"),
+            startupSecs = effectiveStartupSecs,
         )
     }
 }

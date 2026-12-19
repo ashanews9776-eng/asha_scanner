@@ -151,7 +151,7 @@ object ShardSubscription {
      * A `304` is a success with no work: the timestamp advances so the next
      * foreground does not re-ask, and the cache stays as it is.
      */
-    private fun refreshBlocking(context: Context): Int {
+    internal fun refreshBlocking(context: Context): Int {
         val connection = URL(SUBSCRIPTION_URL).openConnection() as HttpURLConnection
         try {
             connection.connectTimeout = CONNECT_TIMEOUT_MS

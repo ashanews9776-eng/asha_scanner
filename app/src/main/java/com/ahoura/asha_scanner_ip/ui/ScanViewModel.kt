@@ -191,7 +191,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
         getPrefInt("proxy_listen_port", 10808)
     )
     val masqueTransport = MutableStateFlow(
-        getPrefString("default_masque_transport", "h3")
+        getPrefString("default_masque_transport", "h2")
     )
     val masqueSni = MutableStateFlow(
         CoreConfig.masqueSni(getApplication())

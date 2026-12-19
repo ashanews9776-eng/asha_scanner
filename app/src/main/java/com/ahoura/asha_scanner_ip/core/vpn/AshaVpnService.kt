@@ -751,27 +751,31 @@ class AshaVpnService : GuardVpnService() {
                     outerLabel = profileName,
                 )
 
-                val quicBlock = runCatching { settings.quicBlock.first() }.getOrDefault(false)
-                val webrtcBlock = runCatching { settings.webRtcBlock.first() }.getOrDefault(false)
-                val dnsSinkhole = runCatching { settings.dnsSinkhole.first() }.getOrDefault(false)
-
-                com.ahoura.asha_scanner_ip.core.guard.TunPacketFilter.applyFlags(
-                    sinkhole = dnsSinkhole,
-                    webRtc = webrtcBlock,
-                    quic = quicBlock,
-                    ipv6 = ipv6Block,
-                )
-                val filteredPfd = com.ahoura.asha_scanner_ip.core.guard.TunPacketFilter.attach(pfd, Tun2SocksManager.SHARD_TUNNEL_MTU)
+                val useHevCustom = com.ahoura.asha_scanner_ip.core.guard.TunEnginePref.isHev(this@AshaVpnService)
+                val targetPfd = if (useHevCustom) {
+                    pfd
+                } else {
+                    val quicBlock = runCatching { settings.quicBlock.first() }.getOrDefault(false)
+                    val webrtcBlock = runCatching { settings.webRtcBlock.first() }.getOrDefault(false)
+                    val dnsSinkhole = runCatching { settings.dnsSinkhole.first() }.getOrDefault(false)
+                    com.ahoura.asha_scanner_ip.core.guard.TunPacketFilter.applyFlags(
+                        sinkhole = dnsSinkhole,
+                        webRtc = webrtcBlock,
+                        quic = quicBlock,
+                        ipv6 = ipv6Block,
+                    )
+                    com.ahoura.asha_scanner_ip.core.guard.TunPacketFilter.attach(pfd, Tun2SocksManager.SHARD_TUNNEL_MTU)
+                }
 
                 // Bridge TUN to ShardSocksFront.LISTEN_PORT via TunEngineManager
-                // (HevEngine default with mapdns 198.18.0.2, BadVPN Legacy fallback).
+                // (HevEngine default with mapdns 198.18.0.2, Zeptun, or BadVPN Legacy fallback).
                 val bridged = com.ahoura.asha_scanner_ip.core.guard.TunEngineManager.start(
                     this@AshaVpnService,
-                    filteredPfd,
+                    targetPfd,
                     com.ahoura.asha_scanner_ip.core.guard.ShardSocksFront.LISTEN_PORT,
                     mtu = Tun2SocksManager.SHARD_TUNNEL_MTU,
                 )
-                if (filteredPfd !== pfd) runCatching { filteredPfd.close() }
+                if (targetPfd !== pfd) runCatching { targetPfd.close() }
                 if (!bridged) {
                     val detail = Tun2SocksManager.lastError.ifBlank { "Failed to bridge TUN to SOCKS5 via TunEngine" }
                     throw IllegalStateException(detail)
@@ -1217,25 +1221,28 @@ class AshaVpnService : GuardVpnService() {
                 val pfd = builder.establish() ?: throw IllegalStateException("VPN Builder.establish() returned null")
                 customVpnInterface = pfd
 
-                val quicBlock = runCatching { settings.quicBlock.first() }.getOrDefault(false)
-                val webrtcBlock = runCatching { settings.webRtcBlock.first() }.getOrDefault(false)
-                val dnsSinkhole = runCatching { settings.dnsSinkhole.first() }.getOrDefault(false)
-
-                com.ahoura.asha_scanner_ip.core.guard.TunPacketFilter.applyFlags(
-                    sinkhole = dnsSinkhole,
-                    webRtc = webrtcBlock,
-                    quic = quicBlock,
-                    ipv6 = ipv6Block,
-                )
-                val filteredPfd = com.ahoura.asha_scanner_ip.core.guard.TunPacketFilter.attach(pfd, Tun2SocksManager.SHARD_TUNNEL_MTU)
+                val targetAetherPfd = if (useHevAether) {
+                    pfd
+                } else {
+                    val quicBlock = runCatching { settings.quicBlock.first() }.getOrDefault(false)
+                    val webrtcBlock = runCatching { settings.webRtcBlock.first() }.getOrDefault(false)
+                    val dnsSinkhole = runCatching { settings.dnsSinkhole.first() }.getOrDefault(false)
+                    com.ahoura.asha_scanner_ip.core.guard.TunPacketFilter.applyFlags(
+                        sinkhole = dnsSinkhole,
+                        webRtc = webrtcBlock,
+                        quic = quicBlock,
+                        ipv6 = ipv6Block,
+                    )
+                    com.ahoura.asha_scanner_ip.core.guard.TunPacketFilter.attach(pfd, Tun2SocksManager.SHARD_TUNNEL_MTU)
+                }
 
                 val bridged = com.ahoura.asha_scanner_ip.core.guard.TunEngineManager.start(
                     this@AshaVpnService,
-                    filteredPfd,
+                    targetAetherPfd,
                     com.ahoura.asha_scanner_ip.core.guard.ShardSocksFront.LISTEN_PORT,
                     mtu = Tun2SocksManager.SHARD_TUNNEL_MTU,
                 )
-                if (filteredPfd !== pfd) runCatching { filteredPfd.close() }
+                if (targetAetherPfd !== pfd) runCatching { targetAetherPfd.close() }
                 if (!bridged) {
                     val detail = Tun2SocksManager.lastError.ifBlank { "Failed to bridge TUN to SOCKS5 via TunEngine" }
                     throw IllegalStateException(detail)

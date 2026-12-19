@@ -135,11 +135,42 @@ object CoreConfig {
         }
     }
 
+    val MASQUE_SNI_FALLBACK_ROTATION: List<String> = listOf(
+        "chatgpt.com",
+        "www.chatgpt.com",
+        "chess.com",
+        "cloudflareinsights.com",
+        "grok.com",
+        "github.com",
+        "speedtest.net",
+        "www.cloudflare.com",
+    )
+
     fun masqueSni(context: Context): String =
         masqueSniOf(
             context.getSharedPreferences("settings", Context.MODE_PRIVATE)
                 .getString(MASQUE_SNI_PREF, MASQUE_SNI_DEFAULT).orEmpty()
         ) ?: MASQUE_SNI_DEFAULT
+
+    /**
+     * Returns the `--masque-sni` argument for Aether v2.5.0:
+     * - When [includeFallbacks] is true (default for unset/default SNI and automatic retry rungs),
+     *   puts the user's chosen SNI first and appends curated fallback SNIs so Aether's prober
+     *   automatically rotates past per-carrier SNI blocks in a single scan.
+     * - When the user explicitly selected a non-default SNI and [includeFallbacks] is false,
+     *   honors that exact single SNI on pass 1.
+     */
+    fun masqueSniListArg(context: Context, includeFallbacks: Boolean = false): String {
+        val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+        val hasExplicit = prefs.contains(MASQUE_SNI_PREF)
+        val primary = masqueSni(context)
+        if (!includeFallbacks && hasExplicit && !primary.equals(MASQUE_SNI_DEFAULT, ignoreCase = true)) {
+            return primary
+        }
+        return (listOf(primary) + MASQUE_SNI_FALLBACK_ROTATION)
+            .distinctBy { it.lowercase() }
+            .joinToString(",")
+    }
 
     fun setMasqueSni(context: Context, raw: String): Boolean {
         val valid = masqueSniOf(raw) ?: return false
@@ -503,29 +534,40 @@ object CoreConfig {
      *   Hamrah-e-Aval (IR-MCI) automatically selects HTTP/2 (`"h2"`) because MCI
      *   allows UDP/1701 handshakes through and then silently blackholes data frames.
      */
+    /**
+     * Resolves the effective MASQUE transport ("h2" or "h3").
+     *
+     * Matches MSN-GUARD v3.5's proven Iran rule: default to HTTP/2 over TCP ("h2")
+     * across all Iranian mobile & fixed carriers (MCI, Irancell, Rightel, TCI, Shatel,
+     * Wi-Fi), where QUIC/HTTP3 UDP is frequently dropped or throttled after a few packets.
+     * Respects an explicit user override (`h2` or `h3`) when saved in settings.
+     */
     fun resolveMasqueTransport(context: Context, protocol: String): String {
         val lower = protocol.lowercase()
         if (lower in listOf("wom", "wg-over-masque")) return "h2"
         val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
         if (prefs.contains("default_masque_transport")) {
-            val explicit = prefs.getString("default_masque_transport", "h3")?.trim()?.lowercase()
+            val explicit = prefs.getString("default_masque_transport", "h2")?.trim()?.lowercase()
             if (explicit == "h2" || explicit == "h3") return explicit
         }
-        return if (AshaCarrier.isMci(context)) "h2" else "h3"
+        return "h2"
     }
 
     /**
      * Resolves whether HTTP/2 TLS ClientHello fragmentation should be enabled.
      *
-     * When unset, defaults OFF on Hamrah-e-Aval (IR-MCI) — whose DPI actively
-     * resets fragmented H2 ClientHellos — and ON for other Iranian carriers.
+     * Matches MSN-GUARD v3.5 (`AETHER_MASQUE_H2_FRAGMENT = "0"`): OFF by default
+     * when using Floating MASQUE SNI (`chatgpt.com`), because fragmenting tiny
+     * ClientHello chunks causes TLS handshake drops on MCI and several other ISPs.
+     * Users can still toggle it explicitly, and the connect ladder automatically
+     * retries with fragmentation enabled if plain H2 fails.
      */
     fun resolveH2Fragmentation(context: Context): Boolean {
         val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
         if (prefs.contains("h2_fragmentation")) {
-            return prefs.getString("h2_fragmentation", "on")?.trim()?.equals("on", ignoreCase = true) == true
+            return prefs.getString("h2_fragmentation", "off")?.trim()?.equals("on", ignoreCase = true) == true
         }
-        return !AshaCarrier.isMci(context)
+        return false
     }
 
     fun json(context: Context, protocol: String? = null, cleanIpOverride: String? = null): String =
@@ -730,7 +772,7 @@ object CoreConfig {
      * the newest engine, so it gets the final word when every libaether rung
      * has been rejected by the carrier.
      */
-    val CHAIN_OUTER_LADDER = listOf("masque", "gool", "wireguard", "wom")
+    val CHAIN_OUTER_LADDER = listOf("masque", "wireguard", "gool", "wom")
 
     /**
      * Which transport the user pinned for the chain's outer leg, or "auto".

@@ -90,26 +90,41 @@ peer = "162.159.192.1:2408"""")
 
     @Test
     fun aetherWarpArgsBuilderCoversAllWarpProtocols() {
-        // 1. MASQUE HTTP/2 with Floating SNI
+        // 1. MASQUE HTTP/2 with Floating SNI + custom MTU
         val masqueH2 = AetherWarpArgsBuilder.build(
             AetherWarpArgsBuilder.Spec(
                 protocol = "masque",
                 configPath = "/data/aether.toml",
                 bindAddress = "127.0.0.1:1819",
                 masqueTransport = "h2",
-                masqueSni = "chatgpt.com",
+                masqueSni = "chatgpt.com,chess.com,www.cloudflare.com",
                 h2Fragment = true,
                 fragmentSize = "8-16",
                 fragmentDelay = "2-10",
                 mtu = 1280,
+                customMtu = true,
             )
         )
-        assertTrue(masqueH2.args.containsAll(listOf("--protocol", "masque", "--h2", "-4", "--masque-sni", "chatgpt.com", "--fragment")))
+        assertTrue(masqueH2.args.containsAll(listOf("--protocol", "masque", "--h2", "-4", "--masque-sni", "chatgpt.com,chess.com,www.cloudflare.com", "--fragment")))
         assertFalse(masqueH2.args.contains("--no-data-check"))
         assertFalse(masqueH2.args.contains("--noize"))
         assertEquals("1", masqueH2.env["AETHER_MASQUE_HTTP2"])
-        assertEquals("chatgpt.com", masqueH2.env["AETHER_MASQUE_SNI"])
+        assertEquals("chatgpt.com,chess.com,www.cloudflare.com", masqueH2.env["AETHER_MASQUE_SNI"])
         assertEquals("1280", masqueH2.env["AETHER_MASQUE_MTU"])
+        assertEquals("1", masqueH2.env["AETHER_STATS"])
+
+        // Default (non-custom) MTU leaves AETHER_MASQUE_MTU unset so Aether keeps optimal inner MTU (1500)
+        val masqueDefaultMtu = AetherWarpArgsBuilder.build(
+            AetherWarpArgsBuilder.Spec(
+                protocol = "masque",
+                configPath = "/data/aether.toml",
+                bindAddress = "127.0.0.1:1819",
+                masqueTransport = "h2",
+                masqueSni = "chatgpt.com",
+                customMtu = false,
+            )
+        )
+        assertNull(masqueDefaultMtu.env["AETHER_MASQUE_MTU"])
 
         // 2. MASQUE HTTP/3 with STUN + QUIC v2 opener
         val masqueH3 = AetherWarpArgsBuilder.build(
@@ -133,6 +148,7 @@ peer = "162.159.192.1:2408"""")
                 configPath = "/data/aether.toml",
                 bindAddress = "127.0.0.1:1819",
                 mtu = 1280,
+                customMtu = true,
             )
         )
         assertTrue(wg.args.containsAll(listOf("--protocol", "wg", "--noize", "aggressive")))
@@ -304,5 +320,37 @@ peer = "162.159.192.1:2408"""")
         assertEquals(listOf("172.19.0.2"), req.dnsServers)
         assertEquals(listOf("0.0.0.0" to 0), req.routes4)
         assertEquals(listOf("192.168.0.0" to 16), req.excludes4)
+    }
+
+    @Test
+    fun shardConfigsRejectsLoopbackAndSanitizesCorruptedXhttpExtra() {
+        val sample = """
+            vless://b1671405-ffaa-4aed-811b-40855d3be66a@188.114.98.0:443?encryption=none&security=tls&type=xhttp&host=usa.fortunate.de5.net&path=%2F&mode=packet-up&sni=usa.fortunate.de5.net&alpn=h2&fp=unsafe#F%26F
+            vless://b1671405-ffaa-4aed-811b-40855d3be66a@127.0.0.1:40443?encryption=none&security=tls&type=xhttp&host=usa.fortunate.de5.net&path=%2F&mode=packet-up&sni=usa.fortunate.de5.net&alpn=h2&fp=chrome#Sni-Spoofing
+            vless://e4e408d6-0040-4a8f-81a7-ac4297c73a78@188.114.98.0:443?security=tls&type=ws&host=example.trycloudflare.com&path=%2Fws&sni=example.trycloudflare.com&fp=unsafe#WS
+        """.trimIndent()
+        val parsed = com.ahoura.asha_scanner_ip.core.guard.ShardConfigs.parse(sample)
+        assertEquals(2, parsed.size)
+        assertTrue(parsed.none { it.address.startsWith("127.") })
+        assertEquals("packet-up", parsed.first { it.network == "xhttp" }.xhttpMode)
+
+        // Corrupted upstream extra with leading '+' or escaped quotes must be dropped safely
+        assertNull(
+            com.ahoura.asha_scanner_ip.core.guard.ShardConfigs.sanitizeXhttpExtra(
+                """{"scMaxEachPostBytes":"+1000000","+\"scMaxConcurrentPosts\"":"+100"}"""
+            )
+        )
+        // Clean extra JSON is preserved
+        assertNotNull(
+            com.ahoura.asha_scanner_ip.core.guard.ShardConfigs.sanitizeXhttpExtra(
+                """{"xmux":{"maxConnections":1,"maxReuseTimes":0}}"""
+            )
+        )
+
+        // Bundled shard-seed.txt must parse cleanly with >= 10 unique live non-loopback nodes
+        val seedFile = java.io.File("src/main/assets/shard-seed.txt")
+        val seedNodes = com.ahoura.asha_scanner_ip.core.guard.ShardConfigs.parse(seedFile.readText())
+        assertTrue("Expected >= 10 unique valid seed nodes, got ${seedNodes.size}", seedNodes.size >= 10)
+        assertTrue(seedNodes.none { it.address.startsWith("127.") })
     }
 }

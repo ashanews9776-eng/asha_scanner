@@ -73,8 +73,11 @@ object IdentityProvisioner {
      * a file that actually contains valid identity fields and certificates counts.
      */
     fun hasIdentity(context: Context, protocol: String): Boolean {
-        return checkBase(File(context.filesDir, "uac-pow.toml"), protocol) ||
-            checkBase(File(context.filesDir, "aether.toml"), protocol)
+        com.ahoura.asha_scanner_ip.core.aether.AetherKeyManager.migrateLegacyIdentities(context)
+        if (com.ahoura.asha_scanner_ip.core.aether.AetherKeyManager.hasKeysFor(context, protocol)) {
+            return true
+        }
+        return checkBase(File(context.filesDir, "aether.toml"), protocol)
     }
 
     private fun checkBase(base: File, protocol: String): Boolean {

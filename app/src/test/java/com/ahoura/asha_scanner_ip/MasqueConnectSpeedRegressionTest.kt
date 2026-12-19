@@ -6,12 +6,17 @@ import org.junit.Test
 import java.io.File
 
 /**
- * Locks the MASQUE connect-time defaults. Each of these, flipped, made the
- * native MASQUE connect slower than v0.9.0 and earlier:
- *  - AETHER_SCAN balanced (collect several, keep the fastest) instead of
- *    turbo (first that answers);
- *  - HTTP/2 as the unset default instead of HTTP/3;
- *  - purging the gateway cache on every native exit, not just identity errors.
+ * Locks the MASQUE connect-time defaults (MSN-GUARD v3.5 Iran connectivity rules):
+ *  - AETHER_SCAN turbo (first that answers) instead of balanced;
+ *  - HTTP/2 as the unset default (matching MSN-GUARD v3.5 Iran rule: UDP/QUIC is
+ *    heavily throttled on Iranian mobile & fixed carriers);
+ *  - H2 ClientHello fragmentation OFF by default (only tried on automatic retry or
+ *    explicit opt-in);
+ *  - live libaether_cli.so tunnel must NEVER receive a temporary SHARD provisioning
+ *    proxy as --upstream (which caused instant disconnect when SHARD stopped);
+ *  - HevEngine/ZeptunEngine must receive the real kernel TUN fd directly without
+ *    an AF_UNIX TunPacketFilter socketpair wrapper;
+ *  - purging the gateway cache only on identity errors.
  */
 class MasqueConnectSpeedRegressionTest {
 
@@ -27,16 +32,31 @@ class MasqueConnectSpeedRegressionTest {
     }
 
     @Test
-    fun unsetMasqueTransportDefaultsToH3Everywhere() {
-        for (path in listOf(
-            "core/guard/MsnGuardVpnService.kt",
-            "core/guard/CoreConfig.kt",
-            "core/vpn/AshaVpnService.kt",
-            "ui/ScanViewModel.kt",
-        )) {
-            val text = read(path)
-            assertFalse(path, Regex(""""default_masque_transport",\s*"h2"""").containsMatchIn(text))
-        }
+    fun unsetMasqueTransportDefaultsToH2WithFragmentationOff() {
+        val coreConfig = read("core/guard/CoreConfig.kt")
+        assertTrue(
+            "CoreConfig.resolveMasqueTransport must default to h2 for Iran carriers",
+            coreConfig.contains("""return "h2"""")
+        )
+        assertTrue(
+            "CoreConfig.resolveH2Fragmentation must default to false (MSN-GUARD v3.5)",
+            coreConfig.contains("""prefs.getString("h2_fragmentation", "off")""")
+        )
+        val vm = read("ui/ScanViewModel.kt")
+        assertTrue(vm.contains("""getPrefString("default_masque_transport", "h2")"""))
+    }
+
+    @Test
+    fun aetherCliLiveTunnelNeverUsesTemporaryShardUpstreamAndSkipsFilterOnHev() {
+        val guard = read("core/guard/MsnGuardVpnService.kt")
+        assertFalse(
+            "Live Aether CLI tunnel must NOT pipe through temporary SHARD provisioning proxy",
+            guard.contains("""upstreamProxy = upstreamUrl""")
+        )
+        assertTrue(
+            "Hev/Zeptun must receive real establishedTun directly without TunPacketFilter socketpair",
+            guard.contains("val targetWarpTun = if (useHev) {")
+        )
     }
 
     @Test

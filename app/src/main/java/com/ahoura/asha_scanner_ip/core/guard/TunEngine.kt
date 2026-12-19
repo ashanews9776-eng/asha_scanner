@@ -302,8 +302,9 @@ object ZeptunEngine : TunEngine {
         }
         ownedFd = rawFd
         val toml = buildToml(rawFd, socksPort, mtu, pickUpstreamDns(context), strictSocks)
+        val vpnService = context as? android.net.VpnService
         return try {
-            val rc = dev.zeptun.Zeptun.nativeStart(null, rawFd, toml)
+            val rc = dev.zeptun.Zeptun.nativeStart(vpnService, rawFd, toml)
             if (rc == 0) {
                 running = true
                 ConnectionLog.record("Zeptun started -> SOCKS 127.0.0.1:$socksPort mtu=$mtu strict=$strictSocks")

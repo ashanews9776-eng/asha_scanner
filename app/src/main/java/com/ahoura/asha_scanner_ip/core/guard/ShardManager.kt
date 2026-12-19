@@ -353,37 +353,63 @@ object ShardManager {
         lastError = ""
         listenPort = port
 
-        // Expanded across the known-good CDN edges before anything else looks at
-        // it: see [ShardEdges]. The subscription's own address is kept, so this can
-        // only add paths, never remove one that was working.
-        val pool = ShardEdges.expand(context, ShardSubscription.nodes(context))
-        if (pool.isEmpty()) {
+        // MSN-GUARD v3.5 strategy: race raw subscription nodes FIRST (they already
+        // carry verified working Cloudflare edges matched to their fm/cs/fp tuning,
+        // without getting buried under hundreds of stale edge-expanded entries).
+        // If all raw nodes fail, try a synchronous subscription refresh (when cache
+        // is missing/stale) and finally fall back to ShardEdges expansion (which
+        // includes the user's scanned clean_ip + RemotePolicy edges).
+        val rawNodes = ShardSubscription.nodes(context)
+        if (rawNodes.isEmpty()) {
             lastError = "no nodes available"
             ConnectionLog.record("$TAG pool empty — cache and seed both unusable")
             return false
         }
-        ShardHealth.prune(context, pool)
 
-        // Ranked, then sliced: the race is over the nodes most likely to work, in
-        // the order most likely to be fast. Diversified so one endpoint's variants
-        // cannot occupy the whole slice — see [diversify].
-        val ranked = diversify(ShardHealth.rank(context, pool))
-        // Nothing in a slice answering is not a failed connect: on a bad day the
-        // known-good nodes may all be saturated while an untried one is fine, and
-        // since the pool is now edge-expanded there are several times more slices
-        // available than before. Bounded at [MAX_RACE_SLICES] so a genuinely dead
-        // network fails in a predictable time rather than grinding through
-        // everything — each slice costs up to RACE_BUDGET_MS.
-        var raced: ShardNode? = null
-        for (slice in 0 until MAX_RACE_SLICES) {
-            if (stopRequestedDuringStart) {
-                stop()
-                return false
+        fun racePool(pool: List<ShardNode>, maxSlices: Int): ShardNode? {
+            if (pool.isEmpty()) return null
+            val ranked = diversify(ShardHealth.rank(context, pool))
+            for (slice in 0 until maxSlices) {
+                if (stopRequestedDuringStart) return null
+                val candidates = ranked.drop(slice * RACE_WIDTH).take(RACE_WIDTH)
+                if (candidates.isEmpty()) break
+                val found = race(context, candidates)
+                if (found != null) return found
             }
-            val candidates = ranked.drop(slice * RACE_WIDTH).take(RACE_WIDTH)
-            if (candidates.isEmpty()) break
-            raced = race(context, candidates)
-            if (raced != null) break
+            return null
+        }
+
+        ShardHealth.prune(context, rawNodes)
+        ConnectionLog.record("$TAG racing ${rawNodes.size} raw subscription nodes first")
+        var raced: ShardNode? = racePool(rawNodes, MAX_RACE_SLICES)
+
+        // If raw cache/seed found nothing and the cache is absent or older than 10 min,
+        // pull a fresh subscription synchronously and race any updated nodes once.
+        if (raced == null && !stopRequestedDuringStart) {
+            val cacheAgeMs = System.currentTimeMillis() - ShardSubscription.lastCheckMillis(context)
+            if (ShardSubscription.lastCheckMillis(context) == 0L || cacheAgeMs > 10 * 60_000L) {
+                ConnectionLog.record("$TAG raw pool found nothing — refreshing subscription live")
+                val refreshed = runCatching { ShardSubscription.refreshBlocking(context) }.getOrDefault(0)
+                if (refreshed > 0 && !stopRequestedDuringStart) {
+                    val freshRaw = ShardSubscription.nodes(context)
+                    if (freshRaw.isNotEmpty() && freshRaw != rawNodes) {
+                        ShardHealth.prune(context, freshRaw)
+                        raced = racePool(freshRaw, MAX_RACE_SLICES)
+                    }
+                }
+            }
+        }
+
+        // Last resort: expand across clean Cloudflare edges (user clean_ip + RemotePolicy edges)
+        // in case the carrier blocked the subscription's default edge IP.
+        if (raced == null && !stopRequestedDuringStart) {
+            val currentRaw = ShardSubscription.nodes(context)
+            val expanded = ShardEdges.expand(context, currentRaw)
+                .filterNot { exp -> currentRaw.any { it.key == exp.key } }
+            if (expanded.isNotEmpty()) {
+                ConnectionLog.record("$TAG raw nodes unreachable — trying ${expanded.size} CDN edge-expanded paths")
+                raced = racePool(expanded, 2)
+            }
         }
         val winner = raced ?: return false
         if (stopRequestedDuringStart) {
@@ -662,6 +688,14 @@ object ShardManager {
             if (!ready) {
                 lastError = "probe listener never came up"
                 ConnectionLog.record("$TAG probe listeners did not bind")
+                // Defensive recovery: if a single malformed xhttp/extra node caused xray
+                // to reject the batch probe config, retry the same slice with plain WS nodes only.
+                val wsOnly = candidates.filter { it.network == "ws" }
+                if (wsOnly.isNotEmpty() && wsOnly.size < candidates.size && !stopRequestedDuringStart) {
+                    ConnectionLog.record("$TAG retrying slice with ${wsOnly.size} plain WS candidates")
+                    killProcess()
+                    return race(context, wsOnly)
+                }
                 return null
             }
 
