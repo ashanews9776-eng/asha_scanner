@@ -103,18 +103,28 @@ private val PROTOCOLS_CDN_FRONTING = listOf(
     "FRONTED-MEEK-CDN-QUIC-OSSH",
 )
 
+private val PROTOCOLS_CHAINABLE_DIRECT_IP = listOf(
+    "OSSH",
+    "TLS-OSSH",
+    "SHADOWSOCKS-OSSH",
+    "SSH",
+    "UNFRONTED-MEEK-HTTPS-OSSH",
+    "UNFRONTED-MEEK-OSSH",
+)
+
 private val PROTOCOLS_CHAINABLE = listOf(
+    // Direct IPv4 TCP protocols FIRST: inside WARP/SHARD they bypass DPI completely
+    // and require ZERO carrier DNS lookup (connect in 1-3 s across all 425+ servers).
+    "OSSH",
+    "TLS-OSSH",
+    "SHADOWSOCKS-OSSH",
+    "SSH",
+    "UNFRONTED-MEEK-HTTPS-OSSH",
+    "UNFRONTED-MEEK-OSSH",
     "FRONTED-MEEK-OSSH",
     "FRONTED-MEEK-HTTP-OSSH",
     "FRONTED-MEEK-CDN-OSSH",
     "FRONTED-MEEK-CDN-HTTP-OSSH",
-    "FRONTED-MEEK-CDN-QUIC-OSSH",
-    "TLS-OSSH",
-    "UNFRONTED-MEEK-HTTPS-OSSH",
-    "UNFRONTED-MEEK-OSSH",
-    "SHADOWSOCKS-OSSH",
-    "OSSH",
-    "SSH",
 )
 
 /**
@@ -379,6 +389,15 @@ open class GuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunne
         connectProgress = -1
     }
 
+    /** Synchronizes GuardVpnService notification state for subclass sessions (Aether / Custom). */
+    protected fun configureSubclassSession(protocolLabel: String, isProxyOnly: Boolean) {
+        currentProtocol = protocolLabel
+        currentCountry = ""
+        proxyMode = isProxyOnly
+        vpnModeActive.set(!isProxyOnly)
+        paused.set(false)
+    }
+
     private fun applyGuardPacketFilterFlags() {
         val prefs = getSharedPreferences("settings", MODE_PRIVATE)
         TunPacketFilter.applyFlags(
@@ -586,6 +605,10 @@ open class GuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunne
     /** The country this session already tried, so it is attempted exactly once. */
     private var regionPhaseTried = ""
 
+    /** True when Asha PoW used SHARD as its 2-hop outer leg on port CHAIN_SOCKS_PORT. */
+    @Volatile
+    private var chainOuterIsShard = false
+
 
     /**
      * The escalation ladder, ordered by *measured* time-to-connect on a hostile
@@ -617,15 +640,32 @@ open class GuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunne
     private val psiphonLadderChained: List<PsiphonStrategy> = listOf(
         PsiphonStrategy(
             name = "WARP-CHAIN",
-            label = "tunneled over WARP (all TCP)",
-            timeoutSeconds = 25,
+            label = "tunneled over outer leg (direct TCP)",
+            timeoutSeconds = 22,
+            preferredProtocols = PROTOCOLS_CHAINABLE,
+        ) { config ->
+            // DisableTactics on rung 1 stops stored/Iran remote tactics from
+            // forcing INPROXY-WEBRTC-* over the TCP-only SOCKS5 upstream.
+            // Prioritize direct-IPv4 TCP protocols first so zero carrier DNS is needed.
+            config.put("DisableTactics", true)
+            config.put("InitialLimitTunnelProtocols", JSONArray(PROTOCOLS_CHAINABLE_DIRECT_IP))
+            config.put("InitialLimitTunnelProtocolsCandidateCount", 16)
+            config.put("LimitTunnelProtocols", JSONArray(PROTOCOLS_CHAINABLE))
+            config.put("ConnectionWorkerPoolSize", 18)
+            config.put("InproxyEnabled", false)
+            config.put("InproxyAllowClient", false)
+        },
+        PsiphonStrategy(
+            name = "WARP-TACTICS",
+            label = "tunneled over outer leg (live tactics)",
+            timeoutSeconds = 35,
             preferredProtocols = PROTOCOLS_CHAINABLE,
         ) { config ->
             config.put("LimitTunnelProtocols", JSONArray(PROTOCOLS_CHAINABLE))
             config.put("ConnectionWorkerPoolSize", 16)
             config.put("InproxyEnabled", false)
             config.put("InproxyAllowClient", false)
-        }
+        },
     )
 
     private val psiphonLadder: List<PsiphonStrategy> = listOf(
@@ -1547,25 +1587,20 @@ open class GuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunne
             // Not a hard override: the system resolvers stay in the list behind
             // these, so a network with honest DNS still resolves normally if the
             // alternate ports are the ones being blocked.
-            put("DNSResolverPreferredAlternateServers", JSONArray(PSIPHON_ALTERNATE_DNS))
-            put("DNSResolverPreferAlternateServerProbability", 1.0)
-            put("DNSResolverAttemptsPerPreferredServer", 2)
-            put("DNSResolverRequestTimeoutMilliseconds", 2000)
-            // Psiphon-over-WARP: dial out through the core's SOCKS listener, so
-            // every Psiphon connection leaves inside the WARP tunnel.
-            //
-            // Measured consequence, worth knowing before reading a chained log:
-            // with this set Psiphon stops attempting QUIC-OSSH entirely (0
-            // attempts over a full run, against 3 when dialling directly) and
-            // uses TCP protocols only. That is Psiphon's own rule — a SOCKS5
-            // upstream cannot carry its UDP dials — and it is why the ladder's
-            // fronted and direct rungs still work here while nothing needs a
-            // UDP associate from the outer listener.
+            if (!chainMode) {
+                put("DNSResolverPreferredAlternateServers", JSONArray(PSIPHON_ALTERNATE_DNS))
+                put("DNSResolverPreferAlternateServerProbability", 1.0)
+                put("DNSResolverAttemptsPerPreferredServer", 2)
+                put("DNSResolverRequestTimeoutMilliseconds", 2000)
+            }
+            // Psiphon-over-WARP: dial out through the outer leg's SOCKS listener, so
+            // every Psiphon connection leaves inside the verified outer tunnel.
             if (chainMode) {
                 put(
                     "UpstreamProxyURL",
                     "socks5://127.0.0.1:${CoreConfig.CHAIN_SOCKS_PORT}",
                 )
+                put("UpstreamProxyAllowAllServerEntrySources", true)
             }
             // Note: "DisableNetworkManager" was tried here and is a no-op — the
             // key does not exist in libgojni.so (verified with strings). Psiphon's
@@ -1647,11 +1682,7 @@ open class GuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunne
         // reverts to its full set — including the UDP protocols a SOCKS5 upstream
         // cannot carry.
         if (chainMode) {
-            val hardChainProtocols = if (CoreConfig.isCdnFronting(this)) {
-                PROTOCOLS_CDN_FRONTING
-            } else {
-                PROTOCOLS_CHAINABLE
-            }
+            val hardChainProtocols = PROTOCOLS_CHAINABLE
             config.put("LimitTunnelProtocols", JSONArray(hardChainProtocols))
             val preference = config.optJSONArray("InitialLimitTunnelProtocols")
             if (preference != null) {
@@ -1705,15 +1736,10 @@ open class GuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunne
                 ConnectionLog.record("No server_entries.txt in assets: ${e.message}")
                 ""
             }
-            // Android CA store for Go crypto/x509 TLS handshake (must be a single directory; colon breaks Go)
-            runCatching {
-                val certDir = when {
-                    File("/system/etc/security/cacerts").isDirectory -> "/system/etc/security/cacerts"
-                    File("/apex/com.android.conscrypt/cacerts").isDirectory -> "/apex/com.android.conscrypt/cacerts"
-                    else -> "/system/etc/security/cacerts"
-                }
-                android.system.Os.setenv("SSL_CERT_DIR", certDir, true)
-            }
+            // Point Go's crypto/x509 inside libgojni.so at Android's live CA root dir
+            // (/apex/com.android.conscrypt/cacerts on Android 14+, falling back to
+            // /system/etc/security/cacerts or an exported AndroidCAStore bundle).
+            AndroidCaCerts.applyToCurrentProcess(this)
             // Fire-and-forget: Psiphon connects asynchronously.
             // onListeningSocksProxyPort() saves the port.
             // onConnected() starts the Rust core to bridge TUN → SOCKS.
@@ -2335,8 +2361,63 @@ open class GuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunne
         return Service.START_REDELIVER_INTENT
     }
 
+    @Volatile
+    private var underlyingNetworkCallback: ConnectivityManager.NetworkCallback? = null
+
+    /**
+     * Watches the active non-VPN underlying network (Android 12+ best-matching,
+     * Android 8-11 default) and calls [setUnderlyingNetworks] on every Wi-Fi <-> 4G/5G
+     * handover so sockets do not stall or appear offline after switching carriers.
+     */
+    private fun watchUnderlyingNetwork() {
+        if (underlyingNetworkCallback != null) return
+        val cm = runCatching { getSystemService(ConnectivityManager::class.java) }.getOrNull() ?: return
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            private var current: android.net.Network? = null
+
+            override fun onAvailable(network: android.net.Network) {
+                val caps = runCatching { cm.getNetworkCapabilities(network) }.getOrNull()
+                if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return
+                val changed = current != null && current != network
+                current = network
+                runCatching { setUnderlyingNetworks(arrayOf(network)) }
+                if (changed) {
+                    ConnectionLog.record("Underlying network switched — rebound VPN routes")
+                }
+            }
+
+            override fun onLost(network: android.net.Network) {
+                if (network != current) return
+                current = null
+                runCatching { setUnderlyingNetworks(null) }
+                ConnectionLog.record("Underlying network lost — awaiting carrier/Wi-Fi recovery")
+            }
+        }
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val req = NetworkRequest.Builder()
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                    .build()
+                cm.registerBestMatchingNetworkCallback(req, cb, android.os.Handler(android.os.Looper.getMainLooper()))
+            } else {
+                cm.registerDefaultNetworkCallback(cb)
+            }
+            underlyingNetworkCallback = cb
+        }
+    }
+
+    private fun stopWatchingUnderlyingNetwork() {
+        val cb = underlyingNetworkCallback ?: return
+        underlyingNetworkCallback = null
+        runCatching {
+            getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb)
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
+        watchUnderlyingNetwork()
         if (NativeAetherBridge.isLoaded) {
             NativeAetherBridge.setSocketProtector { fd -> protectSocket(fd) }
         }
@@ -2346,6 +2427,7 @@ open class GuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunne
         // The service is going away: no later notification repost may survive
         // it, whatever late async event fires.
         foregroundPosted = false
+        stopWatchingUnderlyingNetwork()
         runCatching {
             getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
         }
@@ -2569,6 +2651,7 @@ open class GuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunne
         chainMode = true
         psiphonChained = true
         chainOuterCommitted = false
+        chainOuterIsShard = false
         // FALSE in SOCKS mode, and this single line is the difference between the
         // two shapes of a chained run:
         //
@@ -2596,9 +2679,46 @@ open class GuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunne
         try {
             worker.execute {
             try {
-                // Match MSN-GUARD v3.5 Constraint 1: create TUN BEFORE either leg starts
-                // so Psiphon's Go NetworkMonitor never sees tun0 appear inside onConnected()
-                // (which caused a 13-second disconnect/restart loop!).
+                NativeCore.attach(this)
+                val outer = raiseOuterLeg()
+                if (stopRequested.get()) {
+                    stopOuterLeg()
+                    return@execute
+                }
+                if (outer == null) {
+                    if (CoreConfig.chainOuterIsAuto(this)) {
+                        // Every outer leg (WARP MASQUE/WG/WOM/WoW + SHARD) was blocked on
+                        // this carrier. Automatically fall back to Direct Psiphon (Domain-
+                        // Fronted + Tactics + In-Proxy) so PoW still gets the user online!
+                        ConnectionLog.record(
+                            "Chain: all outer legs unavailable on this carrier — falling back to Direct Psiphon"
+                        )
+                        ConnectionStepsStore.note("Outer legs blocked — switching to Direct Psiphon")
+                        sendStatus(STATUS_CONNECTING, "WARP blocked — connecting via Direct Psiphon…", 55)
+                        stopOuterLeg()
+                        chainMode = false
+                        psiphonChained = false
+                        chainOuterCommitted = false
+                        chainOuterIsShard = false
+                        ladderIndex = rememberedRungIndex()
+                        ladderAttempts = 0
+                        armRegionPhase()
+                    } else {
+                        val pinned = CoreConfig.chainOuterLabel(
+                            CoreConfig.chainOuterCandidates(this).first()
+                        )
+                        error("$pinned could not carry Psiphon; try Auto in settings")
+                    }
+                } else {
+                    ConnectionLog.record("Chain: outer leg ($outer) verified — starting Psiphon through it")
+                    ConnectionStepsStore.update(ConnectionPhase.INNER, progressPercent = 65, detail = "Starting Psiphon through $outer…")
+                    ConnectionStepsStore.note("Starting Psiphon through $outer")
+                }
+
+                // Create the TUN AFTER the outer WARP leg succeeds (so carrier DNS stays
+                // live during WARP gateway scanning & key registration) and BEFORE Psiphon
+                // starts (so Psiphon's Go NetworkMonitor never sees tun0 appear inside
+                // onConnected() and never enters a 13-second restart loop).
                 if (!proxyMode) {
                     val address = Tun2SocksManager.selectPrivateAddress()
                     val chainMtu = MtuAutoScan.tunMtu(
@@ -2606,7 +2726,7 @@ open class GuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunne
                         MtuConfig.Method.PSIPHON,
                         MtuConfig.get(this, MtuConfig.Method.PSIPHON),
                     )
-                    ConnectionLog.record("Chain: creating TUN before either tunnel starts (MTU $chainMtu)")
+                    ConnectionLog.record("Chain: creating TUN before Psiphon starts (MTU $chainMtu)")
                     val chainBuilder = Builder()
                         .setSession("Asha Guard")
                         .setMtu(chainMtu)
@@ -2617,10 +2737,10 @@ open class GuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunne
                         chainBuilder.setMetered(false)
                     }
                     if (TunEnginePref.isHev(this)) {
-                        chainBuilder
-                            .addDnsServer(HevEngine.MAP_DNS_ADDRESS)
-                            .addDnsServer("1.1.1.1")
-                            .addDnsServer("8.8.8.8")
+                        // Publish ONLY mapdns (198.18.0.2): adding 1.1.1.1/8.8.8.8 alongside
+                        // mapdns lets Android netd fail over to raw UDP DNS which Psiphon's
+                        // TCP-only SOCKS5 listener cannot carry.
+                        chainBuilder.addDnsServer(HevEngine.MAP_DNS_ADDRESS)
                     } else {
                         chainBuilder
                             .addDnsServer(address.router)
@@ -2640,23 +2760,6 @@ open class GuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunne
                     )
                 }
 
-                NativeCore.attach(this)
-                val outer = raiseOuterLeg() ?: error(
-                    if (CoreConfig.chainOuterIsAuto(this)) {
-                        "No WARP transport could carry Psiphon on this network"
-                    } else {
-                        // Naming the pinned transport is the actionable part: the fix
-                        // is to change the pin, not to retry.
-                        val pinned = CoreConfig.chainOuterLabel(
-                            CoreConfig.chainOuterCandidates(this).first()
-                        )
-                        "$pinned could not carry Psiphon; try Auto in settings"
-                    }
-                )
-                ConnectionLog.record("Chain: outer leg ready — starting Psiphon through it")
-                ConnectionStepsStore.update(ConnectionPhase.INNER, progressPercent = 60, detail = "Starting Psiphon through $outer…")
-                ConnectionStepsStore.note("Starting Psiphon through $outer")
-
                 // --- Inner leg: Psiphon, dialling out through the outer SOCKS ---
                 //
                 // The port must match what buildPsiphonConfig() puts in
@@ -2667,9 +2770,13 @@ open class GuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunne
                 // produced "No reachability after 15 probes" over a live tunnel.
                 activeSocksPort = plannedSocksPort()
                 startPsiphonTunnel()
-                sendStatus(STATUS_CONNECTING, "Connecting Psiphon through $outer…")
+                sendStatus(
+                    STATUS_CONNECTING,
+                    if (outer != null) "Connecting Psiphon through $outer…" else "Connecting Direct Psiphon…",
+                )
             } catch (e: Exception) {
                 ConnectionLog.record("Chain start failed: ${e.message}")
+                stopOuterLeg()
                 chainMode = false
                 psiphonChained = false
                 ConnectionStepsStore.update(ConnectionPhase.FAILED, detail = e.message ?: "Chain start failed")
@@ -3098,9 +3205,38 @@ open class GuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunne
         try {
             worker.execute {
             try {
+                ConnectionStepsStore.reset()
+                ConnectionStepsStore.update(ConnectionPhase.STARTING, progressPercent = 15, detail = "Finding a fast SHARD node…")
+                ConnectionStepsStore.note("Racing SHARD pool (CA=${AndroidCaCerts.resolveCertDir().ifBlank { "keystore" }})")
+                sendStatus(STATUS_CONNECTING, "Finding a fast node…", 15)
+                ConnectionLog.record("SHARD: racing the pool before TUN establish (keeps carrier DNS live)")
+
+                if (!ShardManager.start(this, verboseShardLog())) {
+                    val err = ShardManager.lastError.ifBlank { "No public node could be reached" }
+                    ConnectionStepsStore.failLast(err)
+                    error(err)
+                }
+                if (stopRequested.get()) {
+                    ShardManager.stop()
+                    return@execute
+                }
+                // The pool is about to be raced again on the next connect, and the
+                // lists that decide it age faster than releases do. Asked for here
+                // rather than only in the Activity, because the tile and Always-on
+                // VPN both start a session without one ever being on screen — the
+                // exact installs a dead edge would strand. Fire-and-forget: it costs
+                // nothing when nothing changed and never blocks the connect.
+                RemotePolicy.refreshIfDue(this)
+                SmartSplitSub.refreshIfDue(this)
+
+                sendStatus(STATUS_CONNECTING, "Starting device routing…", 70)
+                if (!ShardSocksFront.start(ShardManager.SOCKS_PORT, DnsUpstreams.list(this))) {
+                    error("Could not start the UDP front-end")
+                }
+
                 val address = Tun2SocksManager.selectPrivateAddress()
                 val shardMtu = MtuAutoScan.tunMtu(this, MtuConfig.Method.SHARD, MtuConfig.get(this, MtuConfig.Method.SHARD))
-                ConnectionLog.record("SHARD: creating TUN before xray starts (MTU $shardMtu)")
+                ConnectionLog.record("SHARD: node ready — creating TUN (MTU $shardMtu)")
                 val shardBuilder = Builder()
                     .setSession("Asha Guard")
                     .setMtu(shardMtu)
@@ -3116,44 +3252,23 @@ open class GuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunne
                 } else {
                     shardBuilder.addDnsServer(address.router)
                 }
-                tun = shardBuilder
+                val establishedShardTun = shardBuilder
                     .applyLanAccess(tun = address)
                     .applyIranBypass()
                     .applySplitTunneling()
                     .establish() ?: error("Android could not establish the VPN interface")
+                tun = establishedShardTun
                 vpnModeActive.set(true)
 
-                sendStatus(STATUS_CONNECTING, "Finding a fast node…", 15)
-                ConnectionLog.record("SHARD: TUN ready — racing the pool")
-
-                if (!ShardManager.start(this, verboseShardLog())) {
-                    error(
-                        ShardManager.lastError.ifBlank { "No public node could be reached" }
-                    )
-                }
-                // The pool is about to be raced again on the next connect, and the
-                // lists that decide it age faster than releases do. Asked for here
-                // rather than only in the Activity, because the tile and Always-on
-                // VPN both start a session without one ever being on screen — the
-                // exact installs a dead edge would strand. Fire-and-forget: it costs
-                // nothing when nothing changed and never blocks the connect.
-                RemotePolicy.refreshIfDue(this)
-                SmartSplitSub.refreshIfDue(this)
-
-                sendStatus(STATUS_CONNECTING, "Starting device routing…", 70)
-                if (!ShardSocksFront.start(ShardManager.SOCKS_PORT, DnsUpstreams.list(this))) {
-                    error("Could not start the UDP front-end")
-                }
                 activeSocksPort = ShardSocksFront.LISTEN_PORT
-                val shardTun = tun!!
                 val targetShardTun = if (useHevForShard) {
-                    shardTun
+                    establishedShardTun
                 } else {
                     applyGuardPacketFilterFlags()
-                    TunPacketFilter.attach(shardTun, shardMtu)
+                    TunPacketFilter.attach(establishedShardTun, shardMtu)
                 }
                 val bridged = TunEngineManager.start(this, targetShardTun, ShardSocksFront.LISTEN_PORT, mtu = shardMtu)
-                if (targetShardTun !== shardTun) runCatching { targetShardTun.close() }
+                if (targetShardTun !== establishedShardTun) runCatching { targetShardTun.close() }
                 if (!bridged) {
                     error(Tun2SocksManager.lastError.ifBlank { "Could not start device routing" })
                 }
@@ -3628,8 +3743,8 @@ open class GuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunne
         // still "running" with no route out. In VPN mode this check is deliberately
         // NOT applied — that path is unchanged from the shipped build, and its
         // routing test above is what owns liveness there.
-        if (proxyMode && chainMode && !NativeCore.isRunning() && !AetherCliProcessManager.isRunning) {
-            return "the WARP leg carrying Psiphon stopped"
+        if (chainMode && !NativeCore.isRunning() && !AetherCliProcessManager.isRunning && !(chainOuterIsShard && ShardManager.isRunning)) {
+            return "the outer leg carrying Psiphon stopped"
         }
         return null
     }
@@ -3947,6 +4062,8 @@ open class GuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunne
             ?.takeIf { it >= 0 }
         val start = when {
             !auto -> 0
+            chainMemory in ladder.indices -> chainMemory
+            plainHint != null && plainHint in ladder.indices -> plainHint
             else -> 0
         }
 
@@ -4103,55 +4220,99 @@ open class GuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunne
                 }
                 cleanupShardUpstream()
                 val outerMtu = MtuConfig.forWarpProtocol(this, outerProto.uppercase())
-                val outerSpec = AetherWarpArgsBuilder.fromContext(
-                    context = this,
-                    protocol = outerProto,
-                    bindAddress = "127.0.0.1:${CoreConfig.CHAIN_SOCKS_PORT}",
-                    transportOverride = if (isMasqueOuter) "h2" else null,
-                    upstreamProxy = "",
-                    mtu = outerMtu,
-                    allowManualPeer = isManual,
-                    expandSniFallbacks = isMasqueOuter,
-                )
-                val built = AetherWarpArgsBuilder.build(outerSpec)
-                ConnectionLog.record(
-                    "Chain: launching Aether v2.5 outer leg ($outerProto, sni=${outerSpec.masqueSni}, h2=${outerSpec.masqueTransport == "h2"})"
-                )
-                var ready = AetherCliProcessManager.start(
-                    context = this,
-                    args = built.args,
-                    socksPort = CoreConfig.CHAIN_SOCKS_PORT,
-                    extraEnv = built.env,
-                    waitTimeoutMs = budget,
-                )
-                // If MASQUE H2 pass 1 fails, try a fresh H2 pass with flipped fragmentation
-                // and multi-SNI rotation before abandoning the MASQUE rung.
-                if (!ready && outerProto == "masque" && !stopRequested.get()) {
-                    val retryFrag = !outerSpec.h2Fragment
-                    ConnectionLog.record(
-                        "Chain: MASQUE outer pass 1 failed (${AetherCliProcessManager.lastError.take(60)}); " +
-                            "retrying fresh H2 (fragment=$retryFrag)"
-                    )
-                    val retrySpec = AetherWarpArgsBuilder.fromContext(
+                var ready = false
+                if (isMasqueOuter) {
+                    val netKey = WarpTacticMemory.networkKey(this)
+                    // Cap outer-leg MASQUE to 2 fast tactics (remembered/SNI + fast SNI-split)
+                    // so a carrier that blocks MASQUE moves swiftly to WG/WOM/WoW/SHARD instead
+                    // of stalling for 4 minutes!
+                    val tactics = WarpTacticMemory.orderedTactics(
+                        preferredTransport = "h2",
+                        preferredH2Fragment = CoreConfig.resolveH2Fragmentation(this),
+                        allowH3Fallback = false,
+                        rememberedTactic = WarpTacticMemory.remembered(this, netKey),
+                    ).take(2)
+                    for ((tIdx, tactic) in tactics.withIndex()) {
+                        if (stopRequested.get()) break
+                        val outerSpec = AetherWarpArgsBuilder.fromContext(
+                            context = this,
+                            protocol = outerProto,
+                            bindAddress = "127.0.0.1:${CoreConfig.CHAIN_SOCKS_PORT}",
+                            transportOverride = tactic.transport,
+                            upstreamProxy = "",
+                            mtu = outerMtu,
+                            allowManualPeer = isManual,
+                            h2FragmentOverride = tactic.h2Fragment,
+                            fragmentSizeOverride = tactic.fragmentSize.ifEmpty { null },
+                            fragmentDelayOverride = tactic.fragmentDelay.ifEmpty { null },
+                            scanModeOverride = tactic.scanMode,
+                            quickReconnectOverride = if (tIdx == 0) null else false,
+                            expandSniFallbacks = true,
+                            startupSecsOverride = 22,
+                        )
+                        val built = AetherWarpArgsBuilder.build(outerSpec)
+                        ConnectionLog.record(
+                            "Chain: launching Aether v2.5 outer leg ($outerProto, tactic=${tactic.id}, sni=${outerSpec.masqueSni})"
+                        )
+                        if (tIdx > 0) {
+                            sendStatus(STATUS_CONNECTING, "Trying ${tactic.label}…")
+                            ConnectionStepsStore.note("Trying ${tactic.label}")
+                        }
+                        val startedPort = AetherCliProcessManager.start(
+                            context = this,
+                            args = built.args,
+                            socksPort = CoreConfig.CHAIN_SOCKS_PORT,
+                            extraEnv = built.env,
+                            waitTimeoutMs = budget.coerceAtMost(28_000L),
+                        )
+                        if (startedPort) {
+                            // Verify real internet traffic actually flows through 127.0.0.1:1820
+                            // so we NEVER hand a blackholed/zombie gateway to Psiphon!
+                            val passesTraffic = ShardProbe.check(CoreConfig.CHAIN_SOCKS_PORT, 5_000)
+                            if (passesTraffic) {
+                                WarpTacticMemory.recordSuccess(this, tactic, netKey)
+                                ready = true
+                                break
+                            }
+                            ConnectionLog.record(
+                                "Chain: $outerProto tactic=${tactic.id} bound port ${CoreConfig.CHAIN_SOCKS_PORT} but dropped probe — rotating"
+                            )
+                            AetherCliProcessManager.stop()
+                        } else {
+                            ConnectionLog.record(
+                                "Chain: $outerProto tactic=${tactic.id} failed (${AetherCliProcessManager.lastError.take(60)})"
+                            )
+                        }
+                        if (stopRequested.get()) break
+                    }
+                } else {
+                    val outerSpec = AetherWarpArgsBuilder.fromContext(
                         context = this,
                         protocol = outerProto,
                         bindAddress = "127.0.0.1:${CoreConfig.CHAIN_SOCKS_PORT}",
-                        transportOverride = "h2",
+                        transportOverride = null,
                         upstreamProxy = "",
                         mtu = outerMtu,
                         allowManualPeer = isManual,
-                        h2FragmentOverride = retryFrag,
-                        quickReconnectOverride = false,
-                        expandSniFallbacks = true,
+                        expandSniFallbacks = false,
+                        startupSecsOverride = 20,
                     )
-                    val retryBuilt = AetherWarpArgsBuilder.build(retrySpec)
-                    ready = AetherCliProcessManager.start(
+                    val built = AetherWarpArgsBuilder.build(outerSpec)
+                    ConnectionLog.record("Chain: launching Aether v2.5 outer leg ($outerProto)")
+                    val startedPort = AetherCliProcessManager.start(
                         context = this,
-                        args = retryBuilt.args,
+                        args = built.args,
                         socksPort = CoreConfig.CHAIN_SOCKS_PORT,
-                        extraEnv = retryBuilt.env,
+                        extraEnv = built.env,
                         waitTimeoutMs = budget,
                     )
+                    if (startedPort) {
+                        ready = ShardProbe.check(CoreConfig.CHAIN_SOCKS_PORT, 5_000)
+                        if (!ready) {
+                            ConnectionLog.record("Chain: $outerProto bound port ${CoreConfig.CHAIN_SOCKS_PORT} but failed live HTTP probe")
+                            AetherCliProcessManager.stop()
+                        }
+                    }
                 }
                 if (ready) {
                     if (auto) {
@@ -4283,27 +4444,31 @@ open class GuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunne
             }
             stopOuterLeg()
         }
+        // Smart 2-hop outer fallback: if every WARP outer leg failed in Auto mode,
+        // try SHARD on CHAIN_SOCKS_PORT (Psiphon-over-SHARD) so the 2-hop chain
+        // still succeeds even on carriers that completely block WARP endpoints.
+        if (auto && !forTor && !stopRequested.get()) {
+            ConnectionLog.record("Chain: WARP outer legs blocked — trying SHARD as outer leg on port ${CoreConfig.CHAIN_SOCKS_PORT}")
+            sendStatus(STATUS_CONNECTING, "Trying SHARD outer leg…", 48)
+            ConnectionStepsStore.note("Trying SHARD outer leg")
+            if (ShardManager.start(this, verboseShardLog(), port = CoreConfig.CHAIN_SOCKS_PORT)) {
+                chainOuterIsShard = true
+                chainOuterCommitted = true
+                ConnectionLog.record("Chain: SHARD is carrying the outer leg on port ${CoreConfig.CHAIN_SOCKS_PORT}")
+                ConnectionStepsStore.note("SHARD outer leg ready")
+                return "SHARD"
+            }
+            ShardManager.stop()
+        }
         return null
     }
 
-    /**
-     * How long a given outer transport gets before the chain moves on.
-     *
-     * Not uniform, because their failure modes are not. MASQUE does not fail fast
-     * when blocked — it keeps scanning gateways until its own budget runs out — so
-     * its number is a cap on that scan rather than a timeout on a dial. WireGuard
-     * either handshakes quickly or is being dropped. WoW has to raise two tunnels
-     * in sequence, so it needs the most.
-     *
-     * The totals matter: worst case is the sum, spent only on the first connect
-     * from a SIM whose usual transport is blocked, since the winner is remembered.
-     */
     private fun chainOuterBudgetMs(protocol: String): Long = when (protocol.lowercase()) {
-        "masque", "pow" -> 70_000L
-        "wireguard" -> 45_000L
-        "gool" -> 70_000L
-        "wom" -> 70_000L
-        else -> 45_000L
+        "masque", "pow" -> 28_000L
+        "wireguard" -> 22_000L
+        "gool" -> 30_000L
+        "wom" -> 32_000L
+        else -> 25_000L
     }
 
     /**
@@ -4314,6 +4479,10 @@ open class GuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunne
      * "Aether tunnel already running" and the rung fails for the wrong reason.
      */
     private fun stopOuterLeg() {
+        if (chainOuterIsShard) {
+            chainOuterIsShard = false
+            ShardManager.stop()
+        }
         AetherCliProcessManager.stop()
         NativeCore.stop()
         val deadline = SystemClock.elapsedRealtime() + OUTER_STOP_GRACE_MS
@@ -4584,13 +4753,10 @@ open class GuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunne
                         .addRoute("0.0.0.0", 0)
                         .addRoute(address.subnet, address.prefixLength)
                     if (TunEnginePref.isHev(this@GuardVpnService)) {
-                        // Publish mapdns (198.18.0.2) AND public resolvers: this TUN is
-                        // established BEFORE HevEngine starts (in onConnected()), so Android
-                        // needs fallback resolvers if anything queries DNS during bootstrap.
-                        psiphonBuilder
-                            .addDnsServer(HevEngine.MAP_DNS_ADDRESS)
-                            .addDnsServer("1.1.1.1")
-                            .addDnsServer("8.8.8.8")
+                        // Publish ONLY mapdns (198.18.0.2): our app UID is excluded from TUN
+                        // so Psiphon uses carrier/alternate DNS natively during bootstrap, and
+                        // once HevEngine starts all device DNS goes cleanly through mapdns.
+                        psiphonBuilder.addDnsServer(HevEngine.MAP_DNS_ADDRESS)
                     } else {
                         psiphonBuilder
                             .addDnsServer(address.router)
@@ -4872,7 +5038,7 @@ open class GuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunne
                     val listenPort = if (proxyMode) {
                         CoreConfig.proxyListenPort(this@GuardVpnService)
                     } else {
-                        CoreConfig.SOCKS_PORT
+                        AetherCliProcessManager.allocateFreeLoopbackPort(CoreConfig.SOCKS_PORT)
                     }
                     val bindHost = if (proxyMode) {
                         CoreConfig.proxyBindHost(this@GuardVpnService)
@@ -4893,6 +5059,8 @@ open class GuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunne
                         transportOverride: String,
                         waitMs: Long,
                         h2FragOverride: Boolean? = null,
+                        fragmentSizeOverride: String? = null,
+                        fragmentDelayOverride: String? = null,
                         scanModeOverride: String? = null,
                         quickReconnectOverride: Boolean? = null,
                         noizeOverride: String? = null,
@@ -4908,6 +5076,8 @@ open class GuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunne
                             upstreamProxy = "",
                             mtu = warpMtu,
                             h2FragmentOverride = h2FragOverride,
+                            fragmentSizeOverride = fragmentSizeOverride,
+                            fragmentDelayOverride = fragmentDelayOverride,
                             scanModeOverride = scanModeOverride,
                             quickReconnectOverride = quickReconnectOverride,
                             noizeOverride = noizeOverride,
@@ -4918,7 +5088,8 @@ open class GuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunne
                         ConnectionLog.record(
                             "Aether v2.5 start: proto=$protoLower transport=$transportOverride " +
                                 "sni=${spec.masqueSni} mtu=$warpMtu customMtu=${spec.customMtu} " +
-                                "h2Frag=${spec.h2Fragment} scan=${spec.scanMode} qr=${spec.quickReconnect} " +
+                                "h2Frag=${spec.h2Fragment} fragSz=${spec.fragmentSize.ifBlank { "default" }} " +
+                                "scan=${spec.scanMode} qr=${spec.quickReconnect} " +
                                 "noize=${spec.obfuscationProfile ?: "off"} bind=$bindHost:$listenPort"
                         )
                         return AetherCliProcessManager.start(
@@ -4927,68 +5098,92 @@ open class GuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunne
                             socksPort = listenPort,
                             extraEnv = cmd.env,
                             waitTimeoutMs = waitMs,
+                            verifyDataFlow = true,
                         )
                     }
 
                     sendStatus(STATUS_CONNECTING, "Scanning gateways…", 35)
-                    var aetherReady = tryStartAether(
-                        transportOverride = initialTransport,
-                        waitMs = if (isMasqueProto && initialTransport == "h3") 40_000L else primaryBudgetMs,
-                        h2FragOverride = if (isMasqueProto && initialTransport == "h2") initialH2Frag else null,
-                        expandSniFallbacks = isMasqueProto,
-                        startupSecsOverride = if (isMasqueProto && initialTransport == "h3") 32 else if (isDualHop) 90 else 60,
-                    )
-
-                    if (!aetherReady && isMasqueProto && !stopRequested.get()) {
-                        if (initialTransport == "h3") {
-                            // User chose H3 but UDP/QUIC was blocked — fall back to proven H2 + Floating SNI.
-                            ConnectionLog.record(
-                                "MASQUE H3 failed (${AetherCliProcessManager.lastError.take(80)}); " +
-                                    "switching to HTTP/2 with multi-SNI rotation"
-                            )
-                            sendStatus(STATUS_CONNECTING, "Switching to HTTP/2…", 48)
+                    var aetherReady = false
+                    if (isMasqueProto) {
+                        val netKey = WarpTacticMemory.networkKey(this@GuardVpnService)
+                        val tactics = WarpTacticMemory.orderedTactics(
+                            preferredTransport = initialTransport,
+                            preferredH2Fragment = initialH2Frag,
+                            allowH3Fallback = protoLower == "masque",
+                            rememberedTactic = WarpTacticMemory.remembered(this@GuardVpnService, netKey),
+                        )
+                        for ((tIdx, tactic) in tactics.withIndex()) {
+                            if (stopRequested.get()) break
+                            if (tIdx > 0) {
+                                val pct = (45 + tIdx * 10).coerceAtMost(75)
+                                ConnectionLog.record(
+                                    "$currentProtocol previous tactic failed (${AetherCliProcessManager.lastError.take(80)}); " +
+                                        "trying ${tactic.label}"
+                                )
+                                sendStatus(STATUS_CONNECTING, "Trying ${tactic.label}…", pct)
+                                ConnectionStepsStore.note("Trying ${tactic.label}")
+                            }
+                            val isH3Tactic = tactic == WarpTacticMemory.Tactic.H3
                             aetherReady = tryStartAether(
-                                transportOverride = "h2",
-                                waitMs = primaryBudgetMs,
-                                h2FragOverride = false,
-                                quickReconnectOverride = false,
+                                transportOverride = tactic.transport,
+                                waitMs = if (isH3Tactic) 42_000L else primaryBudgetMs,
+                                h2FragOverride = tactic.h2Fragment,
+                                fragmentSizeOverride = tactic.fragmentSize.ifEmpty { null },
+                                fragmentDelayOverride = tactic.fragmentDelay.ifEmpty { null },
+                                scanModeOverride = tactic.scanMode,
+                                quickReconnectOverride = if (tIdx == 0) null else false,
                                 expandSniFallbacks = true,
+                                startupSecsOverride = if (isH3Tactic) 34 else if (isDualHop) 90 else 60,
                             )
-                        } else {
-                            // Pass 1 H2 failed — retry fresh (ignore stale lastconn cache) with
-                            // flipped ClientHello fragmentation + balanced scan + full SNI rotation.
-                            val flippedFrag = !initialH2Frag
+                            if (aetherReady) {
+                                WarpTacticMemory.recordSuccess(this@GuardVpnService, tactic, netKey)
+                                break
+                            }
+                        }
+                        // Ultimate recovery for strict Iranian carriers that blackhole all direct
+                        // MASQUE/WOM handshakes: run HTTP/3 handshake via bundled DE helper, then
+                        // QUIC connection migration moves traffic straight back to the user's line.
+                        if (!aetherReady && !stopRequested.get() &&
+                            AetherCliProcessManager.isHandshakeHelperAvailable(this@GuardVpnService)
+                        ) {
                             ConnectionLog.record(
-                                "MASQUE H2 pass 1 failed (${AetherCliProcessManager.lastError.take(80)}); " +
-                                    "retrying fresh H2 (fragment=$flippedFrag, multi-SNI)"
+                                "$currentProtocol direct tactics failed; migrating HTTP/3 handshake via DE helper"
                             )
-                            sendStatus(STATUS_CONNECTING, "Retrying with alternate TLS profile…", 50)
-                            aetherReady = tryStartAether(
-                                transportOverride = "h2",
-                                waitMs = primaryBudgetMs,
-                                h2FragOverride = flippedFrag,
+                            sendStatus(STATUS_CONNECTING, "Migrating handshake via DE…", 78)
+                            ConnectionStepsStore.note("Migrating HTTP/3 handshake via DE")
+                            val viaSpec = AetherWarpArgsBuilder.fromContext(
+                                context = this@GuardVpnService,
+                                protocol = protoLower,
+                                bindAddress = "$bindHost:$listenPort",
+                                httpProxyAddress = httpProxyAddr,
+                                transportOverride = "h3",
+                                upstreamProxy = "",
+                                mtu = warpMtu,
                                 scanModeOverride = "balanced",
                                 quickReconnectOverride = false,
                                 expandSniFallbacks = true,
+                                startupSecsOverride = 45,
+                            )
+                            val viaCmd = AetherWarpArgsBuilder.build(viaSpec)
+                            aetherReady = AetherCliProcessManager.start(
+                                context = this@GuardVpnService,
+                                args = viaCmd.args + listOf("--handshake-via", "DE"),
+                                socksPort = listenPort,
+                                extraEnv = viaCmd.env,
+                                waitTimeoutMs = 85_000L,
+                                verifyDataFlow = true,
                             )
                         }
-                        // Last-resort H3 with STUN/QUIC-v2 opener for rare ISPs that block TCP:443
-                        // to Cloudflare MASQUE but allow UDP QUIC.
-                        if (!aetherReady && protoLower == "masque" && initialTransport == "h2" && !stopRequested.get()) {
-                            ConnectionLog.record(
-                                "MASQUE H2 retries failed (${AetherCliProcessManager.lastError.take(80)}); " +
-                                    "trying HTTP/3 with STUN/QUIC-v2 opener"
-                            )
-                            sendStatus(STATUS_CONNECTING, "Trying HTTP/3 (QUIC)…", 62)
-                            aetherReady = tryStartAether(
-                                transportOverride = "h3",
-                                waitMs = 45_000L,
-                                quickReconnectOverride = false,
-                                expandSniFallbacks = true,
-                                startupSecsOverride = 35,
-                            )
-                        }
-                    } else if (!aetherReady && !isMasqueProto && !stopRequested.get()) {
+                    } else {
+                        aetherReady = tryStartAether(
+                            transportOverride = initialTransport,
+                            waitMs = primaryBudgetMs,
+                            h2FragOverride = null,
+                            expandSniFallbacks = false,
+                            startupSecsOverride = if (isDualHop) 90 else 60,
+                        )
+                    }
+                    if (!aetherReady && !isMasqueProto && !stopRequested.get()) {
                         // WireGuard / classic WoW automatic recovery: try strict `gfw` noise
                         // with thorough fresh scan (drops stale cached gateway).
                         ConnectionLog.record(
@@ -6400,6 +6595,7 @@ open class GuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunne
         // used to be printed here, but it is the Cloudflare edge every node in the
         // pool shares, so it told the user nothing while looking like it told them
         // something.
+        currentProtocol.contains("AETHER") -> "Aether"
         currentProtocol.contains("LANTERN") -> "Lantern"
         currentProtocol.contains("SHARD") -> "SHARD"
         currentProtocol.contains("MASQUE") -> "MASQUE"

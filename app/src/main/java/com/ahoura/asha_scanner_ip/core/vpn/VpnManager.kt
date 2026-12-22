@@ -88,6 +88,9 @@ object VpnManager {
                     }
                     next
                 }
+                context?.let {
+                    com.ahoura.asha_scanner_ip.core.guard.AshaConnectWidget.updateAll(it)
+                }
             }
         }
     }
@@ -250,6 +253,7 @@ object VpnManager {
 
     fun updateStats(transform: (VpnStats) -> VpnStats) {
         _stats.update(transform)
+        appContext?.let { com.ahoura.asha_scanner_ip.core.guard.AshaConnectWidget.updateAll(it) }
     }
 
     /**
@@ -276,13 +280,26 @@ object VpnManager {
                 putExtra(AshaVpnService.EXTRA_CHAINED, chained)
             }
         }
+        val displayTransport = when (transport.lowercase()) {
+            "aether24" -> "Aether"
+            "pow" -> "Asha PoW"
+            "masque" -> "MASQUE"
+            "wom" -> "WOM"
+            "gool" -> "WARP-on-WARP"
+            "wireguard" -> "WireGuard"
+            "psiphon" -> "Psiphon"
+            "tor" -> "Tor"
+            "shard" -> "SHARD"
+            "lantern" -> "Lantern"
+            else -> transport
+        }
         _stats.update {
             it.copy(
                 status = VpnStatus.CONNECTING,
                 transport = transport,
                 activeProfile = null,
                 errorMessage = null,
-                detailMessage = "Starting $transport...",
+                detailMessage = "Starting $displayTransport…",
                 progress = -1,
                 exitIp = null,
                 country = null,

@@ -51,6 +51,7 @@ class AshaApplication : Application() {
                 File(filesDir, "connection-log.txt"),
                 BuildConfig.VERSION_NAME,
             )
+            com.ahoura.asha_scanner_ip.core.guard.AshaCrashCollector.collectExits(this)
         }
         runCatching { com.ahoura.asha_scanner_ip.core.guard.ShardRefreshJob.schedule(this) }
 

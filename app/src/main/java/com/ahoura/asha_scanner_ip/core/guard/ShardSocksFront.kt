@@ -469,9 +469,17 @@ object ShardSocksFront {
             }
             val port = ((input.read() and 0xFF) shl 8) or (input.read() and 0xFF)
 
+            if (command == CMD_UDP_ASSOCIATE) {
+                // HevEngine / ZeptunEngine issue standard SOCKS5 UDP ASSOCIATE (0x03)
+                // instead of BadVPN's udpgw CONNECT. Forward the control handshake
+                // directly to upstream xray's SOCKS5 inbound so xray returns its real
+                // loopback UDP relay port and keep the control socket open for the
+                // lifetime of the association (RFC 1928 §7).
+                relayUdpAssociateThroughNode(client, host, port, output)
+                return
+            }
+
             if (command != CMD_CONNECT) {
-                // tun2socks never issues UDP ASSOCIATE itself — it uses udpgw for
-                // UDP — so anything else here is a client we do not serve.
                 replyFailure(output, REP_GENERAL_FAILURE)
                 closeQuietly(client)
                 return
@@ -516,6 +524,140 @@ object ShardSocksFront {
             )
             output.flush()
         } catch (_: Exception) {
+        }
+    }
+
+    // ------------------------------------------------------------ UDP ASSOCIATE relay
+
+    /**
+     * Forward a standard SOCKS5 UDP ASSOCIATE (`0x03`) control channel directly to
+     * upstream xray's SOCKS5 inbound (RFC 1928 §7).
+     *
+     * Required for [HevEngine] and [ZeptunEngine], which speak native SOCKS5 UDP
+     * ASSOCIATE instead of BadVPN's udpgw-over-CONNECT. Returns xray's bound loopback
+     * UDP relay port verbatim to the caller and holds the control sockets open until
+     * either side closes so xray keeps the UDP relay alive.
+     */
+    private fun relayUdpAssociateThroughNode(
+        client: Socket,
+        host: String,
+        port: Int,
+        clientOut: OutputStream,
+    ) {
+        val upstream = try {
+            Socket().apply {
+                tcpNoDelay = true
+                connect(InetSocketAddress("127.0.0.1", upstreamPort), UPSTREAM_CONNECT_TIMEOUT_MS)
+            }
+        } catch (_: Exception) {
+            replyFailure(clientOut, REP_GENERAL_FAILURE)
+            closeQuietly(client)
+            return
+        }
+
+        try {
+            val upIn = DataInputStream(BufferedInputStream(upstream.getInputStream()))
+            val upOut = BufferedOutputStream(upstream.getOutputStream())
+
+            upOut.write(byteArrayOf(SOCKS_VERSION.toByte(), 1, 0x00))
+            upOut.flush()
+            if (upIn.read() != SOCKS_VERSION || upIn.read() != 0x00) {
+                replyFailure(clientOut, REP_GENERAL_FAILURE)
+                closeQuietly(upstream)
+                closeQuietly(client)
+                return
+            }
+
+            upOut.write(buildRequest(CMD_UDP_ASSOCIATE, host.ifBlank { "0.0.0.0" }, port))
+            upOut.flush()
+
+            val ver = upIn.read()
+            val rep = upIn.read()
+            val rsv = upIn.read()
+            val atyp = upIn.read()
+            if (ver != SOCKS_VERSION || rep < 0 || rsv < 0 || atyp < 0) {
+                replyFailure(clientOut, REP_GENERAL_FAILURE)
+                closeQuietly(upstream)
+                closeQuietly(client)
+                return
+            }
+
+            val addrBytes = when (atyp) {
+                ATYP_IPV4 -> ByteArray(4).also { upIn.readFully(it) }
+                ATYP_IPV6 -> ByteArray(16).also { upIn.readFully(it) }
+                ATYP_DOMAIN -> {
+                    val len = upIn.read()
+                    if (len < 0) {
+                        replyFailure(clientOut, REP_GENERAL_FAILURE)
+                        closeQuietly(upstream)
+                        closeQuietly(client)
+                        return
+                    }
+                    ByteArray(1 + len).also {
+                        it[0] = len.toByte()
+                        upIn.readFully(it, 1, len)
+                    }
+                }
+                else -> {
+                    replyFailure(clientOut, REP_GENERAL_FAILURE)
+                    closeQuietly(upstream)
+                    closeQuietly(client)
+                    return
+                }
+            }
+            val portBytes = ByteArray(2).also { upIn.readFully(it) }
+
+            // When xray binds 0.0.0.0 (LAN sharing), advertise 127.0.0.1 back to
+            // local TUN engines so they send UDP datagrams to loopback.
+            if (atyp == ATYP_IPV4 && addrBytes.all { it == 0.toByte() }) {
+                addrBytes[0] = 127
+                addrBytes[1] = 0
+                addrBytes[2] = 0
+                addrBytes[3] = 1
+            }
+
+            val replyPacket = ByteArray(4 + addrBytes.size + 2).apply {
+                this[0] = SOCKS_VERSION.toByte()
+                this[1] = rep.toByte()
+                this[2] = 0
+                this[3] = atyp.toByte()
+                System.arraycopy(addrBytes, 0, this, 4, addrBytes.size)
+                this[4 + addrBytes.size] = portBytes[0]
+                this[5 + addrBytes.size] = portBytes[1]
+            }
+            clientOut.write(replyPacket)
+            clientOut.flush()
+
+            if (rep != REP_SUCCESS) {
+                closeQuietly(upstream)
+                closeQuietly(client)
+                return
+            }
+
+            // Hold the TCP control association open until either client or upstream
+            // closes it (RFC 1928 §7).
+            val clientIn = client.getInputStream()
+            Thread({
+                try {
+                    val buf = ByteArray(64)
+                    while (running.get() && upIn.read(buf) >= 0) {
+                        // Drain any unexpected control bytes until EOF.
+                    }
+                } catch (_: Throwable) {
+                } finally {
+                    closeQuietly(client)
+                    closeQuietly(upstream)
+                }
+            }, "shard-front-udpassoc-up").apply { isDaemon = true }.start()
+
+            val buf = ByteArray(64)
+            while (running.get() && clientIn.read(buf) >= 0) {
+                // Keep association alive while client holds control TCP open.
+            }
+        } catch (_: Exception) {
+        } finally {
+            closeQuietly(upstream)
+            closeQuietly(client)
         }
     }
 

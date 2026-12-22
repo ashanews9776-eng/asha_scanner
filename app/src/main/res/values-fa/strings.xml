@@ -4,4 +4,7 @@
     <string name="vpn_connected">متصل</string>
     <string name="vpn_disconnected">قطع</string>
     <string name="vpn_connecting">در حال اتصال…</string>
+    <string name="widget_connect">اتصال وی‌پی‌ان اَشا</string>
+    <string name="widget_disconnect">قطع وی‌پی‌ان اَشا</string>
+    <string name="widget_desc">دکمه سریع تک‌لمسی وی‌پی‌ان اَشا</string>
 </resources>

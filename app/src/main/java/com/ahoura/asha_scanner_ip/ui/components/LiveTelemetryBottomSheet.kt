@@ -318,6 +318,11 @@ fun LiveTelemetryBottomSheet(
                         stepsStatus.steps.forEachIndexed { idx, st ->
                             reportBuilder.appendLine("[$idx] [${st.state}] ${st.text}")
                         }
+                        val recentLogs = com.ahoura.asha_scanner_ip.core.guard.ConnectionLog.snapshot().takeLast(30)
+                        if (recentLogs.isNotEmpty()) {
+                            reportBuilder.appendLine("--- ENGINE LOG ---")
+                            recentLogs.forEach { reportBuilder.appendLine(it) }
+                        }
                         reportBuilder.appendLine("=====================================")
                         clipboard.setText(AnnotatedString(reportBuilder.toString()))
                         copiedToast = true

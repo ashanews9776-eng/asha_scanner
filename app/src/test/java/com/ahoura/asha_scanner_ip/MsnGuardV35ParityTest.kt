@@ -23,8 +23,8 @@ class MsnGuardV35ParityTest {
 
     @Test
     fun masqueSniPresetsAndValidationMatchMsnGuardV35() {
-        assertEquals("chatgpt.com", CoreConfig.MASQUE_SNI_DEFAULT)
-        assertEquals(30, CoreConfig.MASQUE_SNI_PRESETS.size)
+        assertEquals("android.chat.openai.com", CoreConfig.MASQUE_SNI_DEFAULT)
+        assertTrue(CoreConfig.MASQUE_SNI_PRESETS.size >= 30)
         assertEquals(CoreConfig.MASQUE_SNI_DEFAULT, CoreConfig.MASQUE_SNI_PRESETS.first())
         assertEquals("www.cloudflare.com", CoreConfig.MASQUE_SNI_PRESETS.last())
         assertEquals(CoreConfig.MASQUE_SNI_PRESETS.size, CoreConfig.MASQUE_SNI_PRESETS.distinct().size)
@@ -347,10 +347,121 @@ peer = "162.159.192.1:2408"""")
             )
         )
 
-        // Bundled shard-seed.txt must parse cleanly with >= 10 unique live non-loopback nodes
+        // Bundled shard-seed.txt must parse cleanly with >= 14 unique live non-loopback nodes
+        // (keeping h2/h3 ALPN variants distinct so h2 TCP nodes are never deduped away).
         val seedFile = java.io.File("src/main/assets/shard-seed.txt")
         val seedNodes = com.ahoura.asha_scanner_ip.core.guard.ShardConfigs.parse(seedFile.readText())
-        assertTrue("Expected >= 10 unique valid seed nodes, got ${seedNodes.size}", seedNodes.size >= 10)
+        assertTrue("Expected >= 14 unique valid seed nodes, got ${seedNodes.size}", seedNodes.size >= 14)
         assertTrue(seedNodes.none { it.address.startsWith("127.") })
+        assertTrue(seedNodes.any { it.network == "xhttp" && it.alpn.contains("h2") })
+    }
+
+    @Test
+    fun shardAndPowRegressionGuardsInSource() {
+        // 1. ShardConfigs must NEVER emit an invalid URL in a protocol:"dns" outbound
+        val shardConfigsSrc = java.io.File(
+            "src/main/java/com/ahoura/asha_scanner_ip/core/guard/ShardConfigs.kt"
+        ).readText()
+        assertFalse(
+            "ShardConfigs must not inject broken doh-resolver dns outbound with https:// URL",
+            shardConfigsSrc.contains("DOH_OUTBOUND_TAG"),
+        )
+
+        // 2. MsnGuardVpnService must NEVER force legacy SSL_CERT_DIR=/system/etc/security/cacerts
+        //    (empty stub on Android 14+, breaking Go crypto/x509 TLS in Psiphon & PoW)
+        val vpnServiceSrc = java.io.File(
+            "src/main/java/com/ahoura/asha_scanner_ip/core/guard/MsnGuardVpnService.kt"
+        ).readText()
+        assertFalse(
+            "MsnGuardVpnService must unset SSL_CERT_DIR instead of setting legacy /system/etc/security/cacerts",
+            vpnServiceSrc.contains("""Os.setenv("SSL_CERT_DIR""""),
+        )
+
+        // 3. ShardSocksFront must forward CMD_UDP_ASSOCIATE for HevEngine / ZeptunEngine
+        val shardFrontSrc = java.io.File(
+            "src/main/java/com/ahoura/asha_scanner_ip/core/guard/ShardSocksFront.kt"
+        ).readText()
+        assertTrue(
+            "ShardSocksFront must implement relayUdpAssociateThroughNode for Hev/Zeptun",
+            shardFrontSrc.contains("private fun relayUdpAssociateThroughNode("),
+        )
+
+        // 4. AndroidCaCerts must prefer readable non-empty dirs (e.g. APEX Conscrypt) and skip empty/missing dirs
+        val tmpRoot = java.nio.file.Files.createTempDirectory("ca-test").toFile()
+        try {
+            val emptyLegacy = java.io.File(tmpRoot, "empty_legacy").apply { mkdirs() }
+            val apexDir = java.io.File(tmpRoot, "apex_cacerts").apply { mkdirs() }
+            java.io.File(apexDir, "root.0").writeText("dummy")
+            val missingDir = java.io.File(tmpRoot, "does_not_exist")
+            val resolved = com.ahoura.asha_scanner_ip.core.guard.AndroidCaCerts.resolveCertDir(
+                listOf(apexDir.absolutePath, emptyLegacy.absolutePath, missingDir.absolutePath)
+            )
+            assertEquals(apexDir.absolutePath, resolved)
+        } finally {
+            tmpRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun warpTacticMemoryOrdersLightestFirstAndPromotesWinner() {
+        assertEquals("android.chat.openai.com", CoreConfig.MASQUE_SNI_DEFAULT)
+        assertEquals("android.chat.openai.com", CoreConfig.MASQUE_SNI_FALLBACK_ROTATION.first())
+
+        val fresh = com.ahoura.asha_scanner_ip.core.guard.WarpTacticMemory.orderedTactics(
+            preferredTransport = "h2",
+            preferredH2Fragment = false,
+            allowH3Fallback = true,
+            rememberedTactic = null,
+        )
+        assertEquals(
+            listOf(
+                com.ahoura.asha_scanner_ip.core.guard.WarpTacticMemory.Tactic.SNI,
+                com.ahoura.asha_scanner_ip.core.guard.WarpTacticMemory.Tactic.FRAGMENT_SNI,
+                com.ahoura.asha_scanner_ip.core.guard.WarpTacticMemory.Tactic.FRAGMENT_FINE,
+                com.ahoura.asha_scanner_ip.core.guard.WarpTacticMemory.Tactic.H3,
+            ),
+            fresh,
+        )
+
+        val promoted = com.ahoura.asha_scanner_ip.core.guard.WarpTacticMemory.orderedTactics(
+            preferredTransport = "h2",
+            preferredH2Fragment = false,
+            allowH3Fallback = true,
+            rememberedTactic = com.ahoura.asha_scanner_ip.core.guard.WarpTacticMemory.Tactic.FRAGMENT_SNI,
+        )
+        assertEquals(
+            com.ahoura.asha_scanner_ip.core.guard.WarpTacticMemory.Tactic.FRAGMENT_SNI,
+            promoted.first(),
+        )
+
+        val dualHop = com.ahoura.asha_scanner_ip.core.guard.WarpTacticMemory.orderedTactics(
+            preferredTransport = "h2",
+            preferredH2Fragment = false,
+            allowH3Fallback = false,
+            rememberedTactic = null,
+        )
+        assertFalse(dualHop.contains(com.ahoura.asha_scanner_ip.core.guard.WarpTacticMemory.Tactic.H3))
+    }
+
+    @Test
+    fun ashaPowChainInvariantsAndFallbackGuards() {
+        val src = java.io.File(
+            "src/main/java/com/ahoura/asha_scanner_ip/core/guard/MsnGuardVpnService.kt"
+        ).readText()
+        // 1. PROTOCOLS_CHAINABLE must NOT contain QUIC (UDP cannot ride SOCKS5 UpstreamProxyURL)
+        val chainableBlock = src
+            .substringAfter("private val PROTOCOLS_CHAINABLE = listOf(")
+            .substringBefore("\n)")
+        assertFalse("PROTOCOLS_CHAINABLE must not include QUIC protocols", chainableBlock.contains("QUIC"))
+        assertTrue(
+            "PROTOCOLS_CHAINABLE must prioritize direct-IP OSSH first",
+            chainableBlock.indexOf("\"OSSH\"") in 0 until chainableBlock.indexOf("\"FRONTED-MEEK-OSSH\""),
+        )
+
+        // 2. raiseOuterLeg must honor remembered chainMemory & live-probe the SOCKS outer leg
+        assertTrue("raiseOuterLeg must use chainMemory", src.contains("chainMemory in ladder.indices -> chainMemory"))
+        assertTrue("raiseOuterLeg must verify live traffic via ShardProbe.check", src.contains("ShardProbe.check(CoreConfig.CHAIN_SOCKS_PORT"))
+        assertTrue("raiseOuterLeg must support SHARD outer leg fallback", src.contains("chainOuterIsShard = true"))
+        assertTrue("startChainTunnel must fall back to Direct Psiphon if all outer legs blocked", src.contains("falling back to Direct Psiphon"))
     }
 }

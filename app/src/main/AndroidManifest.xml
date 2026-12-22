@@ -76,6 +76,26 @@
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
             </intent-filter>
         </service>
+
+        <receiver
+            android:name="com.ahoura.asha_scanner_ip.core.guard.AshaConnectWidget"
+            android:exported="true"
+            android:label="@string/vpn_tile_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_asha_connect_info" />
+        </receiver>
+
+        <receiver
+            android:name="com.ahoura.asha_scanner_ip.core.guard.AshaConnectWidget$ToggleReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.ahoura.asha_scanner_ip.WIDGET_TOGGLE" />
+            </intent-filter>
+        </receiver>
     </application>
 
 </manifest>

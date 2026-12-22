@@ -301,6 +301,17 @@ interface AppStrings {
     val aether24Opener: String
     val aether24Insecure: String
     val aether24Off: String
+    val aether24Transport: String
+    val aether24ScanMode: String
+    val aether24IpVersion: String
+    val aether24Noize: String
+    val aether24Ech: String
+    val aether24ScanGateway: String
+    val aether24ScanningGateway: String
+    val aether24StopScan: String
+    val aether24GatewayFound: String
+    val aether24DisconnectToScan: String
+    val aether24AdvancedTls: String
     val aetherKeysTitle: String
     val aetherKeysDesc: String
     val aetherRenewKeys: String
@@ -949,8 +960,8 @@ internal object EN : AppStrings {
     override val transportShardDesc: String = "Cloudflare edge pool & TLS fragment"
     override val transportCustom: String = "Custom Proxy"
     override val transportCustomDesc: String = "VLESS / Trojan / StormDNS + Clean IP"
-    override val transportAether24: String = "Aether v2.5"
-    override val transportAether24Desc: String = "Upstream Aether v2.5.0 core: foreign exit at full speed over HTTP/3, WOM exit country via NAT64, STUN opener against UDP cut-offs, multiple MASQUE SNIs, faster scan, multi-domain WARP API and TLS fingerprint flags"
+    override val transportAether24: String = "Aether"
+    override val transportAether24Desc: String = "High-speed Aether core: foreign exit over HTTP/3, WOM exit country via NAT64, STUN opener against UDP cut-offs, multiple MASQUE SNIs, fast gateway scan and TLS fingerprint controls"
     override val aether24Protocol: String = "PROTOCOL"
     override val aether24Fragment: String = "Fragment API ClientHellos"
     override val aether24TlsFingerprint: String = "TLS FINGERPRINT (optional — blank = core default)"
@@ -961,6 +972,17 @@ internal object EN : AppStrings {
     override val aether24Opener: String = "HTTP/3 OPENER"
     override val aether24Insecure: String = "Skip certificate checks (insecure)"
     override val aether24Off: String = "OFF"
+    override val aether24Transport: String = "MASQUE TRANSPORT"
+    override val aether24ScanMode: String = "GATEWAY SCAN DEPTH"
+    override val aether24IpVersion: String = "IP FAMILY"
+    override val aether24Noize: String = "NOIZE OBFUSCATION"
+    override val aether24Ech: String = "Encrypted ClientHello (ECH auto)"
+    override val aether24ScanGateway: String = "⚡ Scan Fast Gateway"
+    override val aether24ScanningGateway: String = "Scanning verified gateway…"
+    override val aether24StopScan: String = "Cancel"
+    override val aether24GatewayFound: String = "Verified gateway saved ✓"
+    override val aether24DisconnectToScan: String = "Disconnect VPN before scanning a gateway"
+    override val aether24AdvancedTls: String = "Advanced TLS & API Options"
     override val aetherKeysTitle: String = "Cloudflare WARP Identities"
     override val aetherKeysDesc: String = "Cryptographic identities for WireGuard, MASQUE & WOM"
     override val aetherRenewKeys: String = "Renew Keys"
@@ -1609,8 +1631,8 @@ internal object FA : AppStrings {
     override val transportShardDesc: String = "استخر لبه کلودفلر همراه با فرگمنت TLS"
     override val transportCustom: String = "پروکسی سفارشی"
     override val transportCustomDesc: String = "کانفیگ‌های VLESS / تروجان / StormDNS با آی‌پی تمیز"
-    override val transportAether24: String = "ایتر v2.5"
-    override val transportAether24Desc: String = "هسته‌ی Aether v2.5.0: آی‌پی خارجی با سرعت کامل روی h3، انتخاب کشور خروجی WOM با NAT64، شروع اتصال h3 با STUN برای دور زدن قطعی UDP، چند SNI برای masque، اسکن و اتصال سریع‌تر، API وارپ چنددامینه و فلگ‌های فینگرپرینت TLS"
+    override val transportAether24: String = "ایتر"
+    override val transportAether24Desc: String = "هسته‌ی پرسرعت Aether: آی‌پی خارجی با سرعت کامل روی HTTP/3، انتخاب کشور خروجی WOM با NAT64، شروع اتصال STUN برای دور زدن قطعی UDP، چند SNI برای MASQUE، اسکن سریع درگاه و تنظیمات فینگرپرینت TLS"
     override val aether24Protocol: String = "پروتکل"
     override val aether24Fragment: String = "فرگمنت روی درخواست‌های API"
     override val aether24TlsFingerprint: String = "فینگرپرینت TLS (اختیاری — خالی = پیش‌فرض هسته)"
@@ -1621,6 +1643,17 @@ internal object FA : AppStrings {
     override val aether24Opener: String = "شروع اتصال h3 (opener)"
     override val aether24Insecure: String = "رد کردن بررسی گواهی (ناامن)"
     override val aether24Off: String = "خاموش"
+    override val aether24Transport: String = "حالت انتقال MASQUE"
+    override val aether24ScanMode: String = "عمق اسکن درگاه"
+    override val aether24IpVersion: String = "نسخه IP"
+    override val aether24Noize: String = "نویز و مبهم‌سازی (Noize)"
+    override val aether24Ech: String = "رمزنگاری SNI با ECH خودکار"
+    override val aether24ScanGateway: String = "⚡ اسکن سریع درگاه تمیز"
+    override val aether24ScanningGateway: String = "در حال پیدا کردن و تست درگاه…"
+    override val aether24StopScan: String = "توقف"
+    override val aether24GatewayFound: String = "درگاه تاییدشده ذخیره شد ✓"
+    override val aether24DisconnectToScan: String = "برای اسکن درگاه ابتدا VPN را قطع کنید"
+    override val aether24AdvancedTls: String = "تنظیمات پیشرفته TLS و API"
     override val aetherKeysTitle: String = "کلیدهای اختصاصی کلودفلر (WARP & MASQUE)"
     override val aetherKeysDesc: String = "هویت‌های رمزنگاری برای عبور از فیلترینگ"
     override val aetherRenewKeys: String = "دریافت مجدد"

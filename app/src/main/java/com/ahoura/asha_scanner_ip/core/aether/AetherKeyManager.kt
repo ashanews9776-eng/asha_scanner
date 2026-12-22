@@ -400,12 +400,23 @@ object AetherKeyManager {
     }
 
     internal fun stripInheritedAetherEnv(env: MutableMap<String, String>) {
-        env.keys.removeAll { it.startsWith("AETHER_") }
+        // Mirror Veloce's clean process environment: remove leaked AETHER_* overrides,
+        // inherited proxy env vars, and RUST_LOG so every Aether launch is deterministic.
+        val blocked = setOf(
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "ALL_PROXY",
+            "SOCKS_PROXY",
+            "NO_PROXY",
+            "RUST_LOG",
+        )
+        env.keys.removeAll { key ->
+            val upper = key.uppercase()
+            upper.startsWith("AETHER_") || upper in blocked
+        }
     }
 
     internal fun sanitizeProcessEnvironment(env: MutableMap<String, String>, context: Context) {
-        // Clear any AETHER_* env vars leaked into the shared process environment by GuardVpnService
-        // (e.g. stale AETHER_UPSTREAM / AETHER_ENROLL_ADDRESS / AETHER_API_SNI).
         stripInheritedAetherEnv(env)
         env["HOME"] = context.filesDir.absolutePath
         env["TMPDIR"] = context.cacheDir.absolutePath
@@ -415,11 +426,7 @@ object AetherKeyManager {
         // v2.5: where `--handshake-via <CC>` finds its Psiphon helper
         // (libpsiphon.so). Android only executes files from nativeLibraryDir.
         env["AETHER_NATIVE_LIB_DIR"] = context.applicationInfo.nativeLibraryDir
-        val certDirs = listOf("/apex/com.android.conscrypt/cacerts", "/system/etc/security/cacerts")
-            .filter { File(it).isDirectory }
-        if (certDirs.isNotEmpty()) {
-            env["SSL_CERT_DIR"] = certDirs.joinToString(":")
-        }
+        com.ahoura.asha_scanner_ip.core.guard.AndroidCaCerts.applyToProcessEnv(env, context)
     }
 
     /**

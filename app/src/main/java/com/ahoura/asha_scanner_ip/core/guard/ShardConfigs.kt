@@ -114,7 +114,7 @@ data class ShardNode(
      * away every node's measured latency once a day for no reason.
      */
     val key: String
-        get() = "$protocol|$credential|$address|$port|$network|$security|$path|$host|$echConfigList|$echOutbound|$flow"
+        get() = "$protocol|$credential|$address|$port|$network|$security|$path|$host|$alpn|$echConfigList|$echOutbound|$flow"
 
     /** What the UI may show. Never the raw label, which carries other people's channel ads. */
     val displayName: String
@@ -446,10 +446,21 @@ object ShardConfigs {
                         put("serverName", node.serverName)
                         if (node.fingerprint.isNotEmpty()) put("fingerprint", node.fingerprint)
                         if (node.cipherSuites.isNotEmpty()) put("cipherSuites", node.cipherSuites)
-                        if (node.network == "xhttp" && node.alpn.isEmpty()) {
+                        val effectiveAlpn = if (
+                            node.network == "xhttp" &&
+                            node.alpn.trim().equals("h3", ignoreCase = true) &&
+                            node.finalMask.contains("\"tcp\"")
+                        ) {
+                            // xhttp with alpn=h3 forces QUIC/UDP which ignores TCP finalmask
+                            // and is blocked/throttled on Iranian carriers; use h2 over TCP.
+                            "h2"
+                        } else {
+                            node.alpn
+                        }
+                        if (node.network == "xhttp" && effectiveAlpn.isEmpty()) {
                             put("alpn", JSONArray().put("h2"))
-                        } else if (node.alpn.isNotEmpty()) {
-                            put("alpn", JSONArray().apply { node.alpn.split(',').forEach { put(it.trim()) } })
+                        } else if (effectiveAlpn.isNotEmpty()) {
+                            put("alpn", JSONArray().apply { effectiveAlpn.split(',').forEach { put(it.trim()) } })
                         }
                         if (node.echConfigList.isNotEmpty()) put("echConfigList", node.echConfigList)
                         put("allowInsecure", node.allowInsecure)
@@ -557,7 +568,7 @@ object ShardConfigs {
      * a tunnel that cannot resolve names.
      */
     private fun muxFor(node: ShardNode): JSONObject? {
-        if (node.protocol != "vless") return null
+        if (node.protocol != "vless" || node.network == "xhttp" || node.flow.isNotEmpty()) return null
         return JSONObject().apply {
             put("enabled", true)
             // 8 streams per connection: enough that a page's flows share one
@@ -642,7 +653,8 @@ object ShardConfigs {
             // writes several lines — tens of thousands of lines of log for a
             // measurement nobody reads, on a phone.
             put("log", JSONObject().apply {
-                put("loglevel", "none")
+                // "warning" during probe so TLS/dial/x509 errors are visible in ConnectionLog.
+                put("loglevel", "warning")
                 put("access", "none")
             })
             put("inbounds", inbounds)
@@ -694,7 +706,6 @@ object ShardConfigs {
     ): String {
         val outbounds = JSONArray()
             .put(outbound(context, node, "proxy", mux = false))
-            .put(dohOutbound())
             .put(
                 JSONObject().apply {
                     put("tag", "blackhole")
@@ -828,39 +839,13 @@ object ShardConfigs {
                 )
             }
             put("inbounds", inbounds)
+            // Without Smart Split: no routing rules at all — "proxy" is first in the
+            // outbound list and therefore the default outbound, so all TCP, UDP, and
+            // DNS traffic goes straight through the winning node.
             put("outbounds", outbounds)
             if (smartSplit != null) {
                 put("dns", smartSplitDns(context))
                 put("routing", JSONObject().put("rules", smartSplitRules(context)))
-            } else {
-                put("dns", JSONObject().apply {
-                    put("queryStrategy", "UseIP")
-                    put("useSystemHosts", true)
-                    put("serveStale", true)
-                    put(
-                        "servers",
-                        JSONArray().put(
-                            JSONObject().apply {
-                                put("tag", DOH_OUTBOUND_TAG)
-                                put("address", "https://1.1.1.1/dns-query")
-                                put("timeoutMs", 12000)
-                            }
-                        )
-                    )
-                })
-                put(
-                    "routing",
-                    JSONObject().put(
-                        "rules",
-                        JSONArray().put(
-                            JSONObject().apply {
-                                put("type", "field")
-                                put("port", 53)
-                                put("outboundTag", DOH_OUTBOUND_TAG)
-                            }
-                        )
-                    )
-                )
             }
         }.toString()
     }
@@ -1480,23 +1465,6 @@ object ShardConfigs {
                 put("network", "udp")
                 put("outboundTag", "direct-plain")
             })
-    }
-
-    private const val DOH_OUTBOUND_TAG = "doh-resolver"
-
-    private fun dohOutbound(): JSONObject = JSONObject().apply {
-        put("tag", DOH_OUTBOUND_TAG)
-        put("protocol", "dns")
-        put(
-            "settings",
-            JSONObject().apply {
-                put("address", "https://1.1.1.1/dns-query")
-                put("port", 443)
-                put("nonIPQuery", "drop")
-                put("userLevel", 1)
-            }
-        )
-        put("proxySettings", JSONObject().put("tag", "proxy"))
     }
 
     /** Write [config] to the process's private dir and return the file. */

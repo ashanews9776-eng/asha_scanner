@@ -52,6 +52,8 @@ object AetherWarpArgsBuilder {
         val tlsGroups: String = "",
         val nat64: String = "auto",
         val opener: String = "auto",
+        val keepalive: Int = 5,
+        val exitLoc: String = "",
         val startupSecs: Int = 60,
         val validateSecs: Int = 15,
     )
@@ -197,11 +199,16 @@ object AetherWarpArgsBuilder {
             }
         }
 
-        // Always keep end-to-end data-plane validation enabled (never pass --no-data-check).
+        // Always keep end-to-end data-plane validation and 5s persistent keepalive
+        // (matching Veloce's AetherSettings.args so mobile carrier NAT never drops idle tunnels).
         args += listOf(
+            "--keepalive", spec.keepalive.coerceIn(0, 3600).toString(),
             "--startup-secs", spec.startupSecs.coerceIn(10, 120).toString(),
             "--validate-secs", spec.validateSecs.coerceIn(5, 60).toString(),
         )
+        if (spec.exitLoc.isNotBlank()) {
+            args += listOf("--exit-loc", spec.exitLoc.trim().uppercase())
+        }
 
         // Upstream SOCKS5 proxy (e.g. SHARD identity provisioning when Cloudflare API is blocked).
         if (spec.upstreamProxy.isNotBlank()) {
@@ -263,6 +270,8 @@ object AetherWarpArgsBuilder {
         mtu: Int = MtuConfig.forWarpProtocol(context, protocol.uppercase()),
         allowManualPeer: Boolean = true,
         h2FragmentOverride: Boolean? = null,
+        fragmentSizeOverride: String? = null,
+        fragmentDelayOverride: String? = null,
         scanModeOverride: String? = null,
         quickReconnectOverride: Boolean? = null,
         noizeOverride: String? = null,
@@ -314,9 +323,11 @@ object AetherWarpArgsBuilder {
             masqueTransport = transport,
             masqueSni = CoreConfig.masqueSniListArg(context, includeFallbacks = expandSniFallbacks),
             h2Fragment = h2Frag,
-            fragmentSize = if (tlsOptions.fragmentMode == TlsFragmentMode.CUSTOM) tlsOptions.fragmentSize else "",
-            fragmentDelay = if (tlsOptions.fragmentMode == TlsFragmentMode.CUSTOM) tlsOptions.fragmentDelay else "",
-            fragmentSni = tlsOptions.splitSni,
+            fragmentSize = fragmentSizeOverride
+                ?: if (tlsOptions.fragmentMode == TlsFragmentMode.CUSTOM) tlsOptions.fragmentSize else "",
+            fragmentDelay = fragmentDelayOverride
+                ?: if (tlsOptions.fragmentMode == TlsFragmentMode.CUSTOM) tlsOptions.fragmentDelay else "",
+            fragmentSni = if (fragmentSizeOverride != null || h2FragmentOverride == true) true else tlsOptions.splitSni,
             scanMode = scanMode,
             ipFamily = ipFamily,
             quickReconnect = quickReconnect,

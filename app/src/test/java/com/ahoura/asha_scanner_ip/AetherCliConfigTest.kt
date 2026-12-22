@@ -32,8 +32,10 @@ class AetherCliConfigTest {
             listOf(
                 "--config", "/data/aether-v240.toml",
                 "--bind", "127.0.0.1:10822",
-                "--protocol", "wireguard",
+                "--scan", "balanced",
                 "--log-level", "info",
+                "--protocol", "wg",
+                "--keepalive", "5",
             ),
             args,
         )
@@ -142,7 +144,7 @@ class AetherCliConfigTest {
     @Test
     fun malformedJsonFallsBackToDefaults() {
         val s = AetherCliConfig.fromJson("not json", identityFile = "/x.toml", socksPort = 10822)
-        assertEquals("wireguard", s.protocol)
+        assertEquals("masque", s.protocol)
         assertFalse(s.fragment)
         assertEquals("/x.toml", s.identityFile)
     }

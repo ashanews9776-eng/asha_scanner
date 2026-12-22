@@ -108,8 +108,8 @@ fun CyberNavBar(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(64.dp)
-                        .padding(horizontal = 8.dp),
+                        .height(68.dp)
+                        .padding(horizontal = 10.dp),
                     horizontalArrangement = Arrangement.SpaceAround,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -186,9 +186,14 @@ private fun CyberNavItem(
         Box(
             modifier = Modifier
                 .width(pillWidth)
-                .height(32.dp)
+                .height(34.dp)
                 .clip(RoundedCornerShape(999.dp))
-                .background(pillBg),
+                .background(pillBg)
+                .border(
+                    width = if (isSelected) 1.dp else 0.dp,
+                    color = if (isSelected) Accent.copy(alpha = 0.28f) else Color.Transparent,
+                    shape = RoundedCornerShape(999.dp),
+                ),
             contentAlignment = Alignment.Center,
         ) {
             Box(contentAlignment = Alignment.TopEnd) {

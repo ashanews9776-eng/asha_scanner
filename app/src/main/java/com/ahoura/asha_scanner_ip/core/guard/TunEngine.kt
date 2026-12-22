@@ -395,16 +395,17 @@ object TunEngineManager {
     ): Boolean {
         val engine = current(context)
         return try {
+            val effectiveDnsOnly = dnsOnly || (psiphon && engine === HevEngine)
             val ok = if (psiphon && engine === ZeptunEngine) {
                 ZeptunEngine.startPsiphon(context, fd, socksPort, mtu)
             } else {
-                engine.start(context, fd, socksPort, mtu, dnsOnly)
+                engine.start(context, fd, socksPort, mtu, effectiveDnsOnly)
             }
             if (!ok) {
                 ConnectionLog.record("TunEngine ${engine.label} failed, falling back")
                 when {
                     engine === ZeptunEngine ->
-                        if (HevEngine.start(context, fd, socksPort, mtu, dnsOnly)) true
+                        if (HevEngine.start(context, fd, socksPort, mtu, dnsOnly || psiphon)) true
                         else LegacyEngine.start(context, fd, socksPort, mtu, dnsOnly)
                     engine !== LegacyEngine -> LegacyEngine.start(context, fd, socksPort, mtu, dnsOnly)
                     else -> false

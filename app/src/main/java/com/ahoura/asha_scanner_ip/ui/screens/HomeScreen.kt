@@ -2,6 +2,8 @@ package com.ahoura.asha_scanner_ip.ui.screens
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -33,6 +35,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Place
+import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
@@ -346,28 +349,32 @@ fun HomeScreen(
         StaggerIn(0) {
             val isConnected = vpnStats.status.isConnected
             val isConnecting = vpnStats.status == VpnStatus.CONNECTING || vpnStats.status == VpnStatus.DISCONNECTING
-            val statusColor = when (vpnStats.status) {
-                VpnStatus.CONNECTED -> Accent
-                VpnStatus.CONNECTING, VpnStatus.DISCONNECTING -> OrangeC
-                VpnStatus.ERROR -> RedC
-                VpnStatus.DISCONNECTED -> TextMutedC
-            }
+            val statusColor by animateColorAsState(
+                targetValue = when (vpnStats.status) {
+                    VpnStatus.CONNECTED -> Accent
+                    VpnStatus.CONNECTING, VpnStatus.DISCONNECTING -> OrangeC
+                    VpnStatus.ERROR -> RedC
+                    VpnStatus.DISCONNECTED -> TextMutedC
+                },
+                animationSpec = tween(420),
+                label = "home_hero_status_color",
+            )
             val statusLabel = when (vpnStats.status) {
                 VpnStatus.CONNECTED -> s.connected
                 VpnStatus.CONNECTING, VpnStatus.DISCONNECTING -> s.connecting
                 VpnStatus.ERROR -> if (fa) "خطا" else "ERROR"
                 VpnStatus.DISCONNECTED -> s.disconnected
             }
-            val heroShape = RoundedCornerShape(20.dp)
+            val heroShape = RoundedCornerShape(22.dp)
             val heroBrush = when {
                 isConnected -> Brush.linearGradient(
-                    listOf(Accent.copy(alpha = if (isLightTheme) 0.14f else 0.18f), SurfaceC),
+                    listOf(Accent.copy(alpha = if (isLightTheme) 0.16f else 0.22f), SurfaceC),
                 )
                 isConnecting -> Brush.linearGradient(
-                    listOf(OrangeC.copy(alpha = if (isLightTheme) 0.14f else 0.16f), SurfaceC),
+                    listOf(OrangeC.copy(alpha = if (isLightTheme) 0.16f else 0.20f), SurfaceC),
                 )
                 else -> Brush.linearGradient(
-                    listOf(SurfaceC, SurfaceC),
+                    listOf(BlueC.copy(alpha = if (isLightTheme) 0.06f else 0.09f), SurfaceC),
                 )
             }
 
@@ -392,10 +399,15 @@ fun HomeScreen(
                                 .clip(RoundedCornerShape(16.dp))
                                 .background(
                                     when {
-                                        isConnected -> Accent.copy(alpha = 0.18f)
-                                        isConnecting -> OrangeC.copy(alpha = 0.18f)
+                                        isConnected -> Accent.copy(alpha = 0.20f)
+                                        isConnecting -> OrangeC.copy(alpha = 0.20f)
                                         else -> AccentMuted
                                     },
+                                )
+                                .border(
+                                    1.dp,
+                                    (if (isConnecting) OrangeC else Accent).copy(alpha = 0.28f),
+                                    RoundedCornerShape(16.dp),
                                 ),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -410,39 +422,73 @@ fun HomeScreen(
                         Spacer(Modifier.width(14.dp))
 
                         Column(Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    text = s.smartVpnCardTitle,
-                                    color = TextPrimaryC,
-                                    fontFamily = displayFamily(lang),
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 17.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                            Text(
+                                text = s.smartVpnCardTitle,
+                                color = TextPrimaryC,
+                                fontFamily = displayFamily(lang),
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 17.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Spacer(Modifier.height(5.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Pill(
+                                    text = statusLabel,
+                                    textColor = statusColor,
+                                    borderColor = statusColor.copy(alpha = 0.35f),
+                                    bgColor = statusColor.copy(alpha = 0.12f),
+                                )
+                                val transportTag = vm.selectedTransport.collectAsStateWithLifecycle().value.uppercase()
+                                Pill(
+                                    text = transportTag,
+                                    textColor = TextSecondaryC,
+                                    borderColor = BorderC,
+                                    bgColor = SurfaceAltC,
                                 )
                             }
-                            Spacer(Modifier.height(4.dp))
-                            Pill(
-                                text = statusLabel,
-                                textColor = statusColor,
-                                borderColor = statusColor.copy(alpha = 0.35f),
-                                bgColor = statusColor.copy(alpha = 0.12f),
-                            )
                         }
 
+                        // Direct 1-tap Quick-Toggle button (Arman VPN-inspired instant power switch)
+                        val quickBtnBg = when {
+                            isConnected -> Accent
+                            isConnecting -> OrangeC
+                            else -> SurfaceAltC
+                        }
+                        val quickBtnTint = if (isConnected || isConnecting) OnAccent else TextPrimaryC
                         Box(
                             Modifier
-                                .size(38.dp)
+                                .size(46.dp)
                                 .clip(CircleShape)
-                                .background(if (isConnected) Accent else SurfaceAltC)
-                                .border(1.dp, if (isConnected) Accent else BorderC, CircleShape),
+                                .background(quickBtnBg)
+                                .border(
+                                    1.5.dp,
+                                    if (isConnected || isConnecting) quickBtnBg else AccentBorder,
+                                    CircleShape,
+                                )
+                                .clickable {
+                                    if (vpnStats.status.isActive) {
+                                        vm.stopVpn(context)
+                                    } else {
+                                        val prep = android.net.VpnService.prepare(context)
+                                        val selected = vm.selectedTransport.value
+                                        if (prep != null || selected == "custom") {
+                                            onVpn()
+                                        } else {
+                                            vm.startVpnTransport(context, selected)
+                                        }
+                                    }
+                                },
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
-                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                contentDescription = null,
-                                tint = if (isConnected) OnAccent else TextPrimaryC,
-                                modifier = Modifier.size(20.dp),
+                                imageVector = Icons.Filled.PowerSettingsNew,
+                                contentDescription = if (isConnected) s.disconnected else s.connected,
+                                tint = quickBtnTint,
+                                modifier = Modifier.size(22.dp),
                             )
                         }
                     }
@@ -451,20 +497,48 @@ fun HomeScreen(
                         val sec = vpnStats.connectedDurationSeconds
                         val timeStr = "%02d:%02d:%02d".format(sec / 3600, (sec % 3600) / 60, sec % 60)
                         val ping = vpnStats.pingMs
+                        val dlColor = Color(0xFF00B8B8)
+                        val ulColor = Color(0xFFF59E0B)
+                        fun fmtRate(bps: Long): String = when {
+                            bps >= 1024 * 1024 -> "%.1f MB/s".format(bps / 1048576.0)
+                            bps >= 1024 -> "${bps / 1024} KB/s"
+                            else -> "$bps B/s"
+                        }
                         Row(
-                            Modifier.fillMaxWidth(),
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(SurfaceC.copy(alpha = 0.72f))
+                                .border(1.dp, BorderC.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Text(
-                                text = "${timeStr.localizeDigits(lang)}${if (ping != null) "  ·  ${ping}ms" else ""}",
+                                text = timeStr.localizeDigits(lang) + (if (ping != null) " · ${ping}ms" else ""),
                                 color = AccentDim,
                                 fontFamily = ShareTechMono,
-                                fontSize = 13.sp,
+                                fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
                             )
-                            if (ping != null && ping > 0) {
-                                HumanLatencyPill(latencyMs = ping)
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "↓ ${fmtRate(vpnStats.downloadBps)}",
+                                    color = dlColor,
+                                    fontFamily = ShareTechMono,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    text = "↑ ${fmtRate(vpnStats.uploadBps)}",
+                                    color = ulColor,
+                                    fontFamily = ShareTechMono,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
                             }
                         }
                     } else {
@@ -472,8 +546,8 @@ fun HomeScreen(
                             text = s.smartVpnCardSubtitle,
                             color = TextSecondaryC,
                             fontFamily = bodyFamily(lang),
-                            fontSize = 12.sp,
-                            lineHeight = 18.sp,
+                            fontSize = 12.5.sp,
+                            lineHeight = 19.sp,
                         )
                     }
                 }
@@ -736,8 +810,8 @@ private fun BentoToolTile(
                     text = subtitle,
                     color = TextSecondaryC,
                     fontFamily = bodyFamily(lang),
-                    fontSize = 11.sp,
-                    lineHeight = 15.sp,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )

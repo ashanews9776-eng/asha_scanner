@@ -27,12 +27,18 @@ package com.ahoura.asha_scanner_ip.core.aether
  *  - [AetherCliSettings.insecure] → `--insecure`.
  */
 data class AetherCliSettings(
-    val protocol: String = "wireguard",          // wireguard | masque | wom | gool | mim
+    val protocol: String = "masque",             // masque | wireguard | wom | gool | mim
     val socksPort: Int = 10822,
     val identityFile: String = "",               // Optional specific file; empty = automatic from working directory
     val upstream: String = "",                   // full URI, e.g. socks5://host:port
-    val peer: String = "",                       // gateway endpoint override (empty = auto gateway scan if scanMode set)
-    val scanMode: String = "",                   // turbo | balanced | thorough | verified | ironclad
+    val peer: String = "",                       // gateway endpoint override (empty = auto gateway scan)
+    val scanMode: String = "balanced",           // turbo | balanced | thorough | verified | ironclad
+    val ip: String = "",                         // "" (auto) | v4 | v6 | both
+    val transport: String = "auto",              // auto | h2 | h3 (MASQUE-family protocols)
+    val noize: String = "",                      // "" | off | light | firewall | balanced | gfw | aggressive
+    val ech: Boolean = false,                    // --ech auto
+    val dns: String = "",                        // tunnel resolvers, comma separated IPs
+    val keepalive: Int = 5,                      // WireGuard persistent keepalive seconds
     val quickReconnect: Boolean = false,
     val apiAddress: String = "",                 // host or host:port (--api-address)
     val apiHost: String = "",                    // SNI-less host (--api-host)
@@ -60,15 +66,19 @@ data class AetherCliSettings(
 
 object AetherCliConfig {
 
-    val PROTOCOLS = listOf("wireguard", "wg", "masque", "wom", "wg-over-masque", "gool", "mim")
+    val PROTOCOLS = listOf("wireguard", "wg", "masque", "wom", "wg-over-masque", "gool", "gool-classic", "mim")
+    val SCAN_MODES = listOf("turbo", "balanced", "thorough", "verified", "ironclad")
+    val IP_MODES = listOf("", "v4", "v6", "both")
+    val TRANSPORTS = listOf("auto", "h2", "h3")
+    val NOIZE_PROFILES = listOf("", "off", "light", "firewall", "balanced", "gfw", "aggressive")
 
     /** Countries Aether v2.5.0 has public NAT64s in, for the WOM exit picker. */
     val NAT64_COUNTRIES = listOf("NL", "GB", "FI", "US")
 
     val OPENERS = listOf("auto", "stun", "quic-v2", "off")
 
-    /** Protocols whose (outer) hop is an HTTP/3 MASQUE handshake. */
-    private val HTTP3_PROTOCOLS = setOf("masque", "mim", "masque-in-masque", "wom", "wg-over-masque")
+    /** Protocols whose (outer) hop is a MASQUE handshake. */
+    private val MASQUE_PROTOCOLS = setOf("masque", "mim", "masque-in-masque", "wom", "wg-over-masque")
 
     private val COUNTRY = Regex("^[A-Za-z]{2}$")
 
@@ -113,19 +123,41 @@ object AetherCliConfig {
             args += listOf("--config", s.identityFile)
         }
 
+        val isGoolClassic = protoRaw in setOf("gool", "gool-classic", "warp-in-warp", "wiw")
+        val isWom = protoRaw in setOf("wom", "wg-over-masque")
+        val isMasqueFamily = protoRaw in MASQUE_PROTOCOLS
         val effectiveProto = when (protoRaw) {
+            "wireguard", "wg" -> "wg"
             "wom", "wg-over-masque" -> "gool"
-            else -> protoRaw
+            "mim", "masque-in-masque" -> "mim"
+            else -> "masque"
         }
+        val effectiveScan = s.scanMode.trim().lowercase().takeIf { it in SCAN_MODES } ?: "balanced"
+        val effectiveIp = s.ip.trim().lowercase().takeIf { it in setOf("v4", "v6", "both") }
+        val effectiveTransport = s.transport.trim().lowercase().takeIf { it in setOf("auto", "h2", "h3") } ?: "auto"
 
+        // Always pass --bind, --scan, and protocol so Aether v2.5.0 never
+        // drops into interactive CLI prompts (matching Veloce's AetherSettings.args).
         args += listOf(
             "--bind", "127.0.0.1:${s.socksPort}",
-            "--protocol", effectiveProto,
+            "--scan", effectiveScan,
             "--log-level", "info",
         )
+        if (effectiveIp != null) {
+            args += listOf("--ip", effectiveIp)
+        }
 
-        if (protoRaw == "gool" || protoRaw == "warp-in-warp" || protoRaw == "wiw") {
+        if (isGoolClassic) {
             args += "--gool-classic"
+        } else {
+            args += listOf("--protocol", effectiveProto)
+        }
+
+        if (isMasqueFamily) {
+            when (effectiveTransport) {
+                "h2" -> args += "--h2"
+                "h3" -> args += "--h3"
+            }
         }
 
         fun add(flag: String, value: String) {
@@ -135,57 +167,51 @@ object AetherCliConfig {
 
         add("--upstream", s.upstream)
 
-        // Endpoint selection vs Auto Scan
-        val peerStr = s.peer.trim()
-        if (peerStr.isNotEmpty()) {
-            when (protoRaw) {
-                "gool", "warp-in-warp", "wiw" -> {
-                    if (peerStr.contains(",")) {
-                        val outer = peerStr.substringBefore(",").trim()
-                        val inner = peerStr.substringAfter(",").trim()
-                        if (outer.isNotEmpty()) add("--wiw-outer", outer)
-                        if (inner.isNotEmpty()) add("--wiw-inner", inner)
-                    } else {
-                        add("--peer", peerStr)
-                    }
-                }
-                "mim", "masque-in-masque" -> {
-                    if (peerStr.contains(",")) {
-                        val outer = peerStr.substringBefore(",").trim()
-                        val inner = peerStr.substringAfter(",").trim()
-                        if (outer.isNotEmpty()) add("--mim-outer", outer)
-                        if (inner.isNotEmpty()) add("--mim-inner", inner)
-                    } else {
-                        add("--peer", peerStr)
-                    }
-                }
-                else -> {
-                    add("--peer", peerStr)
-                }
-            }
-        } else if (s.scanMode.isNotBlank()) {
-            add("--scan", s.scanMode)
-            if (s.quickReconnect) {
-                args += "--quick-reconnect"
-            }
+        val noize = s.noize.trim().lowercase().takeIf { it in NOIZE_PROFILES && it.isNotEmpty() }
+        if (noize != null) {
+            args += listOf("--noize", noize)
+        }
+        if (s.ech) {
+            args += listOf("--ech", "auto")
         }
 
-        add("--exit-loc", s.exitLoc)
+        // Endpoint selection vs Auto Scan (exact Aether v2.5.0 peer flags:
+        // --gool-peer for modern WOM, --wiw-peers for classic WoW, --mim-peers for MIM, --peer for MASQUE/WG)
+        val peerStr = s.peer.trim()
+        if (peerStr.isNotEmpty()) {
+            val peerFlag = when {
+                isWom -> "--gool-peer"
+                isGoolClassic -> "--wiw-peers"
+                protoRaw == "mim" || protoRaw == "masque-in-masque" -> "--mim-peers"
+                else -> "--peer"
+            }
+            args += listOf(peerFlag, peerStr)
+        } else if (s.quickReconnect) {
+            args += "--quick-reconnect"
+        }
 
-        // v2.5.0 options. Each is passed only where Aether accepts it, so a
-        // setting left over from another protocol can never stop the CLI.
-        if (protoRaw in HTTP3_PROTOCOLS) {
+        add("--exit-loc", s.exitLoc.trim().uppercase())
+
+        // v2.5.0 MASQUE options: --handshake-via and --opener apply to HTTP/3 MASQUE (not --h2).
+        if (isMasqueFamily && effectiveTransport != "h2") {
             normalizeHandshakeVia(s.handshakeVia)?.let { args += listOf("--handshake-via", it) }
             s.opener.trim().lowercase().takeIf { it in OPENERS && it != "auto" }
                 ?.let { args += listOf("--opener", it) }
         }
-        if (protoRaw == "wom" || protoRaw == "wg-over-masque") {
+        if (isWom) {
             normalizeNat64(s.nat64)?.takeIf { it != "auto" }?.let { args += listOf("--nat64", it) }
         }
+        add("--dns", s.dns)
+        if (s.keepalive in 0..3600) {
+            args += listOf("--keepalive", s.keepalive.toString())
+        }
+
         add("--api-address", s.apiAddress)
         add("--api-host", s.apiHost)
         add("--api-sni", s.apiSni)
-        add("--masque-sni", s.masqueSni)
+        if (isMasqueFamily) {
+            add("--masque-sni", s.masqueSni)
+        }
         add("--team", s.team)
 
         if (s.fragment) {
@@ -209,6 +235,54 @@ object AetherCliConfig {
         return args
     }
 
+    /**
+     * Parses the selected gateway endpoint(s) logged by Aether v2.5.0 for any protocol
+     * (ported directly from Veloce's `Aether.scannedEndpoint`). Last matching line wins.
+     */
+    fun scannedEndpoint(protocol: String, lines: List<String>): String? {
+        fun cleanToken(text: String): String? {
+            val tok = text.trimStart().split(Regex("\\s+")).firstOrNull()?.trim('(', ')', ',', ';')
+                ?: return null
+            return tok.takeIf { it.contains(':') && it.length >= 9 }
+        }
+        val p = protocol.trim().lowercase()
+        var found: String? = null
+        for (line in lines) {
+            val hit = when (p) {
+                "masque" ->
+                    line.substringAfter("selected MASQUE gateway ", "").takeIf { it.isNotEmpty() }?.let(::cleanToken)
+                        ?: line.substringAfter("using cloudflare edge ", "").takeIf { it.isNotEmpty() }?.let(::cleanToken)
+                "wg", "wireguard" ->
+                    line.substringAfter("selected WireGuard endpoint ", "").takeIf { it.isNotEmpty() }?.let(::cleanToken)
+                        ?: line.substringAfter("using cloudflare edge ", "").takeIf { it.isNotEmpty() }?.let(::cleanToken)
+                "wom", "wg-over-masque" ->
+                    line.substringAfter("gool ready: masque ", "")
+                        .substringAfter(" carries wireguard ", "")
+                        .takeIf { it.isNotEmpty() }
+                        ?.let(::cleanToken)
+                "gool", "gool-classic", "warp-in-warp", "wiw" ->
+                    line.substringAfter("using cloudflare edge ", "")
+                        .takeIf { " (outer) and " in it }
+                        ?.let {
+                            val outer = cleanToken(it.substringBefore(" (outer) and "))
+                            val inner = cleanToken(it.substringAfter(" (outer) and "))
+                            if (outer != null && inner != null) "$outer,$inner" else null
+                        }
+                "mim", "masque-in-masque" ->
+                    line.substringAfter("masque-in-masque ready: ", "")
+                        .takeIf { " (outer) and " in it }
+                        ?.let {
+                            val outer = cleanToken(it.substringBefore(" (outer) and "))
+                            val inner = cleanToken(it.substringAfter(" (outer) and "))
+                            if (outer != null && inner != null) "$outer,$inner" else null
+                        }
+                else -> null
+            }
+            if (hit != null) found = hit
+        }
+        return found
+    }
+
     // ── JSON persistence ──
 
     fun toJson(s: AetherCliSettings): String = org.json.JSONObject().apply {
@@ -216,6 +290,12 @@ object AetherCliConfig {
         put("upstream", s.upstream)
         put("peer", s.peer)
         put("scanMode", s.scanMode)
+        put("ip", s.ip)
+        put("transport", s.transport)
+        put("noize", s.noize)
+        put("ech", s.ech)
+        put("dns", s.dns)
+        put("keepalive", s.keepalive)
         put("quickReconnect", s.quickReconnect)
         put("exitLoc", s.exitLoc)
         put("apiAddress", s.apiAddress)
@@ -246,12 +326,18 @@ object AetherCliConfig {
             return AetherCliSettings(identityFile = identityFile, socksPort = socksPort)
         }
         return AetherCliSettings(
-            protocol = o.optString("protocol", "wireguard").ifBlank { "wireguard" },
+            protocol = o.optString("protocol", "masque").ifBlank { "masque" },
             socksPort = socksPort,
             identityFile = identityFile,
             upstream = o.optString("upstream"),
             peer = o.optString("peer"),
-            scanMode = o.optString("scanMode"),
+            scanMode = o.optString("scanMode", "balanced").ifBlank { "balanced" },
+            ip = o.optString("ip"),
+            transport = o.optString("transport", "auto").ifBlank { "auto" },
+            noize = o.optString("noize"),
+            ech = o.optBoolean("ech", false),
+            dns = o.optString("dns"),
+            keepalive = o.optInt("keepalive", 5).coerceIn(0, 3600),
             quickReconnect = o.optBoolean("quickReconnect", false),
             exitLoc = o.optString("exitLoc"),
             apiAddress = o.optString("apiAddress"),

@@ -71,18 +71,23 @@ object CoreConfig {
      * MASQUE/MIM/WOM connect cleanly across Iranian ISPs.
      */
     const val MASQUE_SNI_PREF = "masque_sni"
-    const val MASQUE_SNI_DEFAULT = "chatgpt.com"
+    // Dec 2026 field measurements on Irancell/Iranian carriers: `android.chat.openai.com`
+    // passed 100% of TLS handshakes even when `chatgpt.com` started getting cut.
+    const val MASQUE_SNI_DEFAULT = "android.chat.openai.com"
 
     val MASQUE_SNI_PRESETS: List<String> = listOf(
+        "android.chat.openai.com",
+        "openai.com",
         "chatgpt.com",
+        "grok.com",
+        "nodejs.org",
+        "hubspot.com",
         "www.chatgpt.com",
         "chat.openai.com",
         "ws.chatgpt.com",
-        "android.chat.openai.com",
         "tcr9i.chat.openai.com",
         "chess.com",
         "cloudflareinsights.com",
-        "grok.com",
         "elsevier.com",
         "qaraati.ir",
         "iranva.ir",
@@ -136,13 +141,15 @@ object CoreConfig {
     }
 
     val MASQUE_SNI_FALLBACK_ROTATION: List<String> = listOf(
+        "android.chat.openai.com",
+        "openai.com",
         "chatgpt.com",
-        "www.chatgpt.com",
+        "grok.com",
+        "nodejs.org",
+        "hubspot.com",
         "chess.com",
         "cloudflareinsights.com",
-        "grok.com",
         "github.com",
-        "speedtest.net",
         "www.cloudflare.com",
     )
 

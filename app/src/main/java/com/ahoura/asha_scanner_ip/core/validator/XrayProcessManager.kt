@@ -143,6 +143,7 @@ object XrayProcessManager {
         builder.environment()["HOME"] = context.filesDir.absolutePath
         builder.environment()["xray.location.asset"] = context.filesDir.absolutePath
         builder.environment()["XRAY_LOCATION_ASSET"] = context.filesDir.absolutePath
+        com.ahoura.asha_scanner_ip.core.guard.AndroidCaCerts.applyToProcessEnv(builder.environment(), context)
 
         val proc = try {
             builder.start()

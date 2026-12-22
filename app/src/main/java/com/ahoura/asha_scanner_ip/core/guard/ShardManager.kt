@@ -81,10 +81,10 @@ object ShardManager {
      * 3.6 s. 5 s admits nearly all of them while cutting off the ones that would
      * make the connect feel broken; a node slower than that is better replaced.
      */
-    private const val PROBE_TIMEOUT_MS = 5_000
+    private const val PROBE_TIMEOUT_MS = 8_000
 
     /** Overall budget for the race, after which we take whatever we have. */
-    private const val RACE_BUDGET_MS = 12_000L
+    private const val RACE_BUDGET_MS = 18_000L
 
     /**
      * How many [RACE_WIDTH]-sized slices a connect will try before giving up.
@@ -145,6 +145,9 @@ object ShardManager {
         // private dir keeps it from probing /sdcard paths it cannot read.
         builder.environment()["xray.location.asset"] = configFile.parent
         builder.environment()["XRAY_LOCATION_ASSET"] = configFile.parent
+        // Go's crypto/x509 inside libxray.so only checks /system/etc/security/cacerts
+        // by default, which is empty on Android 14+ (moved to Conscrypt APEX).
+        AndroidCaCerts.applyToProcessEnv(builder.environment(), context)
 
         val started = try {
             builder.start()
